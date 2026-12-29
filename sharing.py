@@ -1,0 +1,171 @@
+"""Opt-in transfers. Credentials are only passed to the service specified by the user."""
+
+from datetime import datetime, timezone
+import json, re, secrets, urllib.request, urllib.parse, urllib.error
+import socket, ssl, threading, time
+from providers import NoRedirect
+
+
+def request(url, data, headers, method="POST"):
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=240) as r:
+            return r.headers, r.read(1048576)
+    except urllib.error.HTTPError as ex:
+        raise ValueError(
+            f"Upload failed (HTTP {ex.code}). Check account permissions and file size."
+        ) from None
+    except Exception:
+        raise ValueError(
+            "Transfer interrupted. Verify status before retrying."
+        ) from None
+
+
+def upload(file, service, token, title, recipient="", when=""):
+    token = token.strip()
+    if not re.fullmatch(r"[a-zA-Z0-9._:~+/=-]+", token):
+        raise ValueError("Invalid token")
+    size = file.stat().st_size
+    if service == "telegram":
+        if not re.fullmatch(r"(-?\d+|@[a-zA-Z0-9_]+)", recipient):
+            raise ValueError("Invalid Telegram chat ID")
+        if size > 50_000_000:
+            raise ValueError("Choose a clip below 50 MB")
+        boundary = secrets.token_hex(18)
+        parts = []
+        for key, value in [("chat_id", recipient), ("caption", title[:1024])]:
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+            )
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="video"; filename="clip.mp4"\r\nContent-Type: video/mp4\r\n\r\n'.encode()
+        )
+        parts.extend([file.read_bytes(), f"\r\n--{boundary}--\r\n".encode()])
+        _, body = request(
+            f"https://api.telegram.org/bot{token}/sendVideo",
+            b"".join(parts),
+            {"Content-Type": "multipart/form-data; boundary=" + boundary},
+        )
+        if not json.loads(body).get("ok"):
+            raise ValueError("Telegram did not confirm delivery")
+        return "Telegram ✓"
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    if service == "youtube":
+        status = {"privacyStatus": "private"}
+        if when:
+            date = datetime.fromisoformat(when.replace("Z", "+00:00"))
+            if not date.tzinfo or date <= datetime.now(timezone.utc):
+                raise ValueError("Choose a future time")
+            status["publishAt"] = when
+        headers.update(
+            {"X-Upload-Content-Length": str(size), "X-Upload-Content-Type": "video/mp4"}
+        )
+        result, _ = request(
+            "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+            json.dumps(
+                {"snippet": {"title": title[:100] or "ClipForge"}, "status": status}
+            ).encode(),
+            headers,
+        )
+        url = result["Location"]
+        if not url.startswith("https://www.googleapis.com/"):
+            raise ValueError("Unexpected YouTube upload location")
+        with file.open("rb") as f:
+            _, body = request(
+                url,
+                f,
+                {
+                    "Content-Type": "video/mp4",
+                    "Content-Length": str(size),
+                    "Authorization": "Bearer " + token,
+                },
+                "PUT",
+            )
+        return "YouTube · " + json.loads(body)["id"]
+    if service == "tiktok":
+        chunk = min(10_000_000, size)
+        count = size // chunk
+        payload = {
+            "source_info": {
+                "source": "FILE_UPLOAD",
+                "video_size": size,
+                "chunk_size": chunk,
+                "total_chunk_count": count,
+            }
+        }
+        _, body = request(
+            "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
+            json.dumps(payload).encode(),
+            headers,
+        )
+        result = json.loads(body).get("data") or {}
+        url = result.get("upload_url", "")
+        if not url.startswith("https://"):
+            raise ValueError("TikTok did not accept the upload")
+        with file.open("rb") as f:
+            for i in range(count):
+                piece = f.read(chunk if i < count - 1 else size - i * chunk)
+                request(
+                    url,
+                    piece,
+                    {
+                        "Content-Type": "video/mp4",
+                        "Content-Range": f"bytes {i * chunk}-{f.tell() - 1}/{size}",
+                    },
+                    "PUT",
+                )
+        return "TikTok · " + str(result.get("publish_id", ""))
+    raise ValueError("Unknown destination")
+
+
+class Chat:
+    """Optional read-only Twitch IRC. Keep only relative timestamps, never message text."""
+
+    def __init__(self, login, channel, token):
+        if not all(
+            re.fullmatch(r"\w{1,32}", v, re.ASCII) for v in [login, channel, token[:32]]
+        ) or not re.fullmatch("[a-zA-Z0-9]+", token):
+            raise ValueError("Check Twitch login, channel and chat token")
+        self.login, self.channel, self.token = login.lower(), channel.lower(), token
+        self.events = []
+        self.status = "connecting"
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.listen, daemon=True)
+
+    def listen(self):
+        try:
+            host = "irc.chat.twitch.tv"
+            with (
+                socket.create_connection((host, 6697), timeout=10) as raw,
+                ssl.create_default_context().wrap_socket(
+                    raw, server_hostname=host
+                ) as sock,
+            ):
+                sock.settimeout(1)
+                sock.sendall(
+                    f"PASS oauth:{self.token}\r\nNICK {self.login}\r\nJOIN #{self.channel}\r\n".encode()
+                )
+                self.token = ""
+                buf = b""
+                while not self.done.is_set():
+                    try:
+                        chunk = sock.recv(65536)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\r\n" in buf:
+                        line, buf = buf.split(b"\r\n", 1)
+                        if line.startswith(b"PING "):
+                            sock.sendall(b"PONG " + line[5:] + b"\r\n")
+                        elif b" JOIN #" in line:
+                            self.status = "online"
+                        elif b" PRIVMSG #" in line:
+                            self.events.append(time.monotonic())
+                            self.status = "online"
+        except OSError:
+            pass
+        finally:
+            self.token = ""
+            self.status = "offline"

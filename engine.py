@@ -149,7 +149,9 @@ def envelope(path, start, end):
 def analyze(path, start, end, options, lines):
     length = max(4, min(180, float(options["seconds"]), end - start))
     count = max(1, min(30, int(options["limit"])))
-    if options["mode"] == "parts":
+    if options["mode"] == "count":
+        length = (end - start) / count
+    if options["mode"] in ("parts", "count"):
         return [
             [
                 round(start + i * length, 3),
@@ -204,7 +206,24 @@ def analyze(path, start, end, options, lines):
         for s, e, t in lines:
             if ("!" in t or "?" in t) and options["speech"]:
                 candidates.append((options["speech"] * 15, s, t[:42]))
-    if not levels and not lines:
+    if not phrases and options.get("chat"):
+        from collections import Counter
+
+        buckets = Counter(
+            int((t + options.get("delay", 0)) // 5)
+            for t in options["chat"]
+            if start <= t <= end
+        )
+        for block, n in buckets.items():
+            if n > 1:
+                candidates.append(
+                    (
+                        options.get("chatWeight", 1) * n * 12,
+                        block * 5 + 2.5,
+                        "chat · " + str(n),
+                    )
+                )
+    if not candidates and not levels and not lines:
         raise ValueError("No audio. Split by duration or import SRT.")
     results = []
 
@@ -227,13 +246,17 @@ def analyze(path, start, end, options, lines):
         return start + j / 4 if levels[j] < levels[idx] - 4 else t
 
     for _, center, label in sorted(candidates, key=lambda x: -x[0]):
-        s = max(start, min(center - length * 0.58, end - length))
+        s = max(start, min(center - length * options.get("before", 0.58), end - length))
         e = min(s + length, end)
         s = max(start, align(s, 0))
         e = min(end, align(e, 1))
         if center < s and center >= start:
             s = max(start, center - 0.1)
         if not s <= center < e or any(min(e, r[1]) - max(s, r[0]) > 0 for r in results):
+            continue
+        if any(min(e, b) > max(s, a) for a, b in options.get("exclude", [])):
+            continue
+        if any(abs(s - r[0]) < options.get("gap", 0) for r in results):
             continue
         results.append([round(s, 3), round(e, 3), label])
         if len(results) >= count:

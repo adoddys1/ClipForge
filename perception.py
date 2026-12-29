@@ -152,6 +152,8 @@ def classify(samples, folder):
 GROUPS = {
     "laugh": ["Laughter", "Giggle", "Chuckle, chortle", "Belly laugh", "Baby laughter"],
     "shout": ["Shout", "Screaming", "Children shouting", "Yell"],
+    "shot": ["Gunshot, gunfire", "Machine gun", "Explosion"],
+    "hit": ["Thump, thud", "Punch, smack", "Slap, smack", "Bang"],
     "game": ["Gunshot, gunfire", "Machine gun", "Explosion", "Boom", "Bang"],
 }
 
@@ -219,7 +221,7 @@ def detect_events(path, start, end, options, candidates):
             near = [x for x in candidates if offset <= x[1] < offset + 10]
             if near:
                 center = max(near)[1]
-            score = 280 + 100 * prob
+            score = (280 + 100 * prob) * float(options[group])
             if group == "game":
                 raw = subprocess.run(
                     media(

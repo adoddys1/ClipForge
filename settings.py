@@ -17,6 +17,13 @@ def save(data):
         k: data[k]
         for k in (
             "locale",
+            "lang",
+            "search",
+            "setup4",
+            "output",
+            "layout4",
+            "presets",
+            "defaults",
             "theme",
             "accent",
             "locked",

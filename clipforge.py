@@ -1,5 +1,6 @@
 import os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error, urllib.parse
 from pathlib import Path
+import sharing, production, json, shutil
 import webview, bottle, engine, perception, settings, providers, threading
 
 ROOT = Path(__file__).resolve().parent
@@ -25,8 +26,11 @@ def home():
     bottle.response.set_header("Cache-Control", "no-store")
     lang = "en" if settings.read().get("locale") == "en" else "ru"
     return (
-        (ROOT / ("editor-" + lang + ".html"))
+        (ROOT / "editor.html")
         .read_text("utf-8-sig")
+        .replace("__STYLE__", (ROOT / "editor.css").read_text("utf8"))
+        .replace("__SCRIPT__", (ROOT / "editor.js").read_text("utf8"))
+        .replace("__LOCALE__", lang)
         .replace("__RINGS__", rings)
     )
 
@@ -137,8 +141,12 @@ def render(o, dest):
             if main
             else (0.5, 0.5)
         )
+        if fit == "stretch":
+            return f"scale={w}:{ht},setsar=1,fps=30,format=yuv420p"
         if fit == "cover":
-            return f"scale={w}:{ht}:force_original_aspect_ratio=increase,crop={w}:{ht}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,fps=30,format=yuv420p"
+            zoom = min(2, max(1, float(o.get("zoom", 100)) / 100)) if main else 1
+            zw, zh = round(w * zoom / 2) * 2, round(ht * zoom / 2) * 2
+            return f"scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{ht}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,fps=30,format=yuv420p"
         return f"scale={w}:{ht}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{ht}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
 
     length = o["end"] - o["start"]
@@ -150,9 +158,19 @@ def render(o, dest):
         args += ["-stream_loop", "-1", "-i", sources[o["bg"]]]
         graph += (
             "[hi];[1:v]"
-            + resize(h - top, "cover", False)
+            + resize(h - top, o.get("bgFit", "contain"), False)
             + "[lo];[hi][lo]vstack=shortest=1"
         )
+    if o.get("camera"):
+        x, y, cw, ch = [max(0, min(100, float(v))) / 100 for v in o["camera"]]
+        cw, ch = max(0.05, cw), max(0.05, ch)
+        x, y = min(1 - cw, x), min(1 - ch, y)
+        graph += f"[bottom];[0:v]crop=iw*{cw}:ih*{ch}:iw*{x}:ih*{y},scale={int(w * 0.34 / 2) * 2}:-2,setsar=1,format=yuv420p[cam];[bottom][cam]overlay=12:12"
+    if o.get("blur"):
+        bx, by, bw, bh = [max(0, min(100, float(v))) for v in o["blur"]]
+        bw, bh = max(16, int(w * bw / 200) * 2), max(16, int(h * bh / 200) * 2)
+        bx, by = min(w - bw, int(w * bx / 200) * 2), min(h - bh, int(h * by / 200) * 2)
+        graph += f",split=2[base][patch];[patch]crop={bw}:{bh}:{bx}:{by},boxblur=4:3[soft];[base][soft]overlay={bx}:{by}"
     graph += ",ass=clip.ass[out]"
     with tempfile.TemporaryDirectory(dir=cache) as wd:
         (Path(wd) / "clip.ass").write_text(ass(o, w, h, top), encoding="utf8")
@@ -247,11 +265,196 @@ def download(url):
 prefs_lock = threading.Lock()
 
 
+captures = {}
+capture_lock = threading.Lock()
+
+
+def stop_all():
+    for item in list(captures.values()):
+        item.stop()
+
+
 class Api:
+    def install_models(self, names):
+        def progress(i, j, n, done, total):
+            fraction = (i + (j + (done / total if total else 0)) / n) / len(names)
+            window.evaluate_js(f"analysisStep({int(fraction * 1000)},1000)")
+
+        production.install(names, progress)
+        return self.config()
+
+    def destination(self):
+        choice = window.create_file_dialog(webview.FileDialog.FOLDER)
+        if choice:
+            return str(Path(choice[0]))
+
+    def directory(self):
+        choice = window.create_file_dialog(webview.FileDialog.FOLDER)
+        if choice:
+            return [
+                [add(f), f.name]
+                for f in sorted(Path(choice[0]).iterdir())
+                if f.is_file() and f.suffix.lower() in production.VIDEO
+            ]
+
+    def inspect(self, id):
+        return production.inspect(sources[id])
+
+    def prepare(self, id, audio):
+        src = sources[id]
+        target = cache / (secrets.token_hex(12) + ".mp4")
+        args = [
+            "-i",
+            src,
+            "-map",
+            "0:v:0",
+            "-map",
+            f"0:a:{int(audio)}?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            target,
+        ]
+        ff(args)
+        return add(target)
+
+    def strip(self, id, start, end):
+        return production.helpers(sources[id], start, end, ff, False)
+
+    def waveform(self, id, start, end):
+        return production.helpers(sources[id], start, end, ff, True)
+
+    def start_stream(self, url, seconds, minutes, options, chat=None):
+        with capture_lock:
+            if any(x.url == url and x.status != "done" for x in captures.values()):
+                raise ValueError("Recording in progress")
+            path = production.stream_folder(settings.read().get("output"))
+            capture = production.Capture(path, url, seconds, minutes, options, add)
+            if chat:
+                capture.chat = sharing.Chat(**chat)
+            name = secrets.token_hex(8)
+            captures[name] = capture
+            capture.thread.start()
+            return [name, str(path)]
+
+    def stream_status(self, name):
+        item = captures[name]
+        result = item.poll()
+        if result["status"] == "done":
+            with capture_lock:
+                captures.pop(name, None)
+        return result
+
+    def stop_stream(self, name):
+        if name in captures:
+            captures[name].stop()
+
+    def share(self, opts, service, token, title, recipient, when):
+        with tempfile.TemporaryDirectory(dir=cache) as wd:
+            target = Path(wd) / "clip.mp4"
+            render(opts, target)
+            return sharing.upload(target, service, token, title, recipient, when)
+
+    def open_output(self):
+        path = Path(
+            settings.read().get("output") or Path.home() / "Videos" / "ClipForge"
+        )
+        if path.is_dir():
+            os.startfile(str(path))
+            return True
+        return False
+
+    def install_app(self):
+        if not getattr(sys, "frozen", False):
+            raise ValueError("EXE only")
+        dest = settings.ROOT / "ClipForge-0.4.exe"
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        if dest.resolve() != Path(sys.executable).resolve():
+            shutil.copyfile(sys.executable, dest)
+        menu = (
+            Path(os.environ["APPDATA"])
+            / "Microsoft/Windows/Start Menu/Programs/ClipForge.lnk"
+        )
+        subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CF_MENU);$s.TargetPath=$env:CF_APP;$s.Save()",
+            ],
+            env=dict(os.environ, CF_APP=str(dest), CF_MENU=str(menu)),
+            check=True,
+            creationflags=0x08000000,
+        )
+        return str(dest)
+
+    def save_project(self, project):
+        target = choose("ClipForge.json")
+        if target:
+            payload = dict(
+                version=1,
+                items=project["items"],
+                cues=project["cues"],
+                options=project["options"],
+            )
+            if project.get("background") and project["background"] != rings:
+                payload["background"] = str(sources[project["background"]])
+            for item in payload["items"]:
+                source = sources[item["id"]]
+                if source.is_relative_to(cache):
+                    raise ValueError("Save the video locally before saving a project")
+                item["path"] = str(source)
+            target.write_text(json.dumps(payload, ensure_ascii=False), "utf8")
+            return str(target)
+
+    def load_project(self):
+        choice = window.create_file_dialog(
+            webview.FileDialog.OPEN, file_types=("ClipForge (*.json)",)
+        )
+        if not choice:
+            return
+        data = json.loads(Path(choice[0]).read_text("utf8"))
+        if data.get("version") != 1:
+            raise ValueError("Invalid project")
+        if data.get("background"):
+            p = Path(data["background"])
+            if (
+                not p.is_absolute()
+                or p.drive.startswith(chr(92))
+                or p.suffix.lower() not in production.VIDEO
+                or not p.is_file()
+            ):
+                raise ValueError("Missing background")
+            data["background"] = add(p)
+        mapping = {}
+        for item in data["items"]:
+            path = Path(item.pop("path"))
+            if (
+                not path.is_absolute()
+                or path.drive.startswith(chr(92))
+                or path.suffix.lower() not in production.VIDEO
+                or not path.is_file()
+            ):
+                raise ValueError("Missing local source")
+            if item["id"] not in mapping:
+                mapping[item["id"]] = add(path)
+            item["id"] = mapping[item["id"]]
+        data["cues"] = {mapping[k]: v for k, v in data["cues"].items() if k in mapping}
+        return data
+
     def config(self):
         ast, face = perception.paths()
         return dict(
             prefs=settings.read(),
+            portable=bool(getattr(sys, "frozen", False)),
             ast=bool(ast),
             face=bool(face),
             speech=bool(engine.model_dir()),
@@ -301,10 +504,17 @@ class Api:
         options["progress"] = lambda n, total: window.evaluate_js(
             f"analysisStep({int(n)},{int(total)})"
         )
+        if options["mode"] == "movie":
+            return production.movie_scenes(sources[id], start, end, options)
         return engine.analyze(sources[id], start, end, options, cues)
 
     def folder(self):
-        paths = window.create_file_dialog(webview.FileDialog.FOLDER)
+        base = settings.read().get("output")
+        paths = (
+            [base]
+            if base and Path(base).is_dir()
+            else window.create_file_dialog(webview.FileDialog.FOLDER)
+        )
         if not paths:
             return
         target = Path(tempfile.mkdtemp(prefix="ClipForge-", dir=paths[0]))
@@ -324,7 +534,7 @@ class Api:
     def pick(self):
         r = window.create_file_dialog(
             webview.FileDialog.OPEN,
-            file_types=("Video (*.mp4;*.webm;*.mov;*.m4v;*.mkv)",),
+            file_types=("Video (*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.ts;*.avi)",),
         )
         if r:
             return [add(r[0]), Path(r[0]).name]
@@ -440,7 +650,7 @@ if __name__ == "__main__":
     webview.settings["ALLOW_FILE_URLS"] = False
     maximized = threading.Event()
     window = webview.create_window(
-        "ClipForge 0.3",
+        "ClipForge 0.4",
         app,
         frameless=True,
         easy_drag=False,
@@ -450,6 +660,7 @@ if __name__ == "__main__":
         min_size=(920, 620),
         background_color="#101115",
     )
+    window.events.closed += stop_all
     window.events.maximized += maximized.set
     window.events.restored += maximized.clear
     webview.start(gui="edgechromium", private_mode=True)

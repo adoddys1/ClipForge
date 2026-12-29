@@ -1,0 +1,394 @@
+"""ClipForge media utilities. Only explicit user actions start a recording or download."""
+
+import shutil, subprocess, threading, time, urllib.parse
+from pathlib import Path
+import tempfile, json, urllib.request, re
+import engine, perception
+
+FF = engine.ffmpeg
+VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".avi"}
+MODELS = {
+    "speech": (
+        "dropbox-dash/faster-whisper-large-v3-turbo",
+        "whisper-large-v3-turbo",
+        [
+            "config.json",
+            "preprocessor_config.json",
+            "tokenizer.json",
+            "vocabulary.json",
+            "model.bin",
+        ],
+    ),
+    "ast": (
+        "MIT/ast-finetuned-audioset-10-10-0.4593",
+        "ast",
+        ["config.json", "preprocessor_config.json", "model.safetensors"],
+    ),
+    "face": ("opencv/face_detection_yunet", "", [perception.FACE]),
+}
+REVISIONS = {
+    "speech": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+    "ast": "f826b80d28226b62986cc218e5cec390b1096902",
+    "face": "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310",
+}
+model_lock = threading.Lock()
+
+
+def install(names, progress):
+    if not model_lock.acquire(False):
+        raise ValueError("A download is already running.")
+    try:
+        for i, name in enumerate(names):
+            repo, sub, files = MODELS[name]
+            folder = perception.MODEL / sub
+            folder.mkdir(exist_ok=True, parents=True)
+            for j, f in enumerate(files):
+                dest = folder / f
+                if dest.exists():
+                    continue
+                tmp = dest.with_suffix(dest.suffix + ".part")
+                try:
+                    with (
+                        urllib.request.urlopen(
+                            f"https://huggingface.co/{repo}/resolve/{REVISIONS[name]}/{f}",
+                            timeout=80,
+                        ) as r,
+                        tmp.open("wb") as w,
+                    ):
+                        total = int(r.headers.get("Content-Length", 0))
+                        while blob := r.read(1024 * 1024):
+                            w.write(blob)
+                            if w.tell() % (8 * 1024 * 1024) == 0:
+                                progress(i, j, len(files), w.tell(), total)
+                    if total and tmp.stat().st_size != total:
+                        raise ValueError("Incomplete download")
+                    if f.endswith(".json"):
+                        json.loads(tmp.read_text("utf8"))
+                    elif tmp.stat().st_size < 200000:
+                        raise ValueError("Incomplete weights")
+                    tmp.replace(dest)
+                finally:
+                    tmp.unlink(missing_ok=True)
+    finally:
+        model_lock.release()
+
+
+def inspect(path):
+    import av
+
+    with av.open(str(path)) as c:
+        v = c.streams.video[0]
+        tracks = [
+            (a.metadata.get("language", "") + " " + a.metadata.get("title", "")).strip()
+            or str(j + 1)
+            for j, a in enumerate(c.streams.audio)
+        ]
+        duration = float((c.duration or 0) / av.time_base) or float(
+            (v.duration or 0) * v.time_base
+        )
+        return dict(
+            duration=duration,
+            width=v.codec_context.width,
+            height=v.codec_context.height,
+            tracks=tracks,
+            proxy=path.suffix.lower() not in {".mp4", ".webm", ".m4v"}
+            or v.codec_context.name not in {"h264", "vp9", "vp8", "av1"}
+            or bool(
+                tracks
+                and c.streams.audio[0].codec_context.name
+                not in ("aac", "opus", "mp3", "vorbis")
+            ),
+        )
+
+
+def movie_scenes(path, start, end, options):
+    threshold = max(0.05, min(0.95, float(options.get("sensitivity", 0.28))))
+    cmd = [
+        str(FF),
+        "-nostdin",
+        "-v",
+        "error",
+        "-ss",
+        str(start),
+        "-i",
+        str(path),
+        "-t",
+        str(end - start),
+        "-an",
+        "-vf",
+        f"fps=4,scale=256:-2,select='gt(scene,{threshold})',metadata=print:key=lavfi.scene_score:file=-",
+        "-f",
+        "null",
+        "-",
+    ]
+    cp = subprocess.run(cmd, capture_output=True, creationflags=0x08000000)
+    if cp.returncode:
+        raise ValueError("Cannot scan scenes")
+    cuts = [
+        (float(score), start + float(t))
+        for t, score in re.findall(
+            r"pts_time:([0-9.]+)\s+lavfi.scene_score=([0-9.]+)",
+            cp.stdout.decode("utf8", "ignore"),
+        )
+    ]
+    duration = options["seconds"]
+    selected = []
+    for score, at in sorted(cuts, reverse=True):
+        s = max(start, min(end - duration, at - duration * 0.38))
+        e = min(s + duration, end)
+        if any(
+            min(e, b) > max(s, a) for a, b, *_ in selected + options.get("exclude", [])
+        ):
+            continue
+        selected.append([round(s, 3), round(e, 3), f"scene · {round(score * 100)}%"])
+        if len(selected) >= options["limit"]:
+            break
+    return selected
+
+
+def resolve_live(url):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or not u.hostname or u.username or u.password:
+        raise ValueError("HTTPS required")
+    if u.path.lower().endswith(".m3u8"):
+        return url
+    if not any(
+        u.hostname == host or u.hostname.endswith("." + host)
+        for host in [
+            "youtube.com",
+            "youtu.be",
+            "kick.com",
+            "twitch.tv",
+            "vkvideo.ru",
+            "vk.com",
+            "tiktok.com",
+        ]
+    ):
+        raise ValueError("Use YouTube, Twitch, Kick, VK, TikTok or HTTPS .m3u8")
+    import yt_dlp
+
+    with yt_dlp.YoutubeDL(
+        dict(
+            format="best[protocol^=m3u8][height<=1080]/best[protocol^=m3u8]/best",
+            noplaylist=True,
+            quiet=True,
+            no_warnings=True,
+            cachedir=False,
+            socket_timeout=15,
+            retries=1,
+        )
+    ) as dl:
+        info = dl.extract_info(url, download=False)
+    if not info.get("is_live") or not info.get("url", "").startswith("https://"):
+        raise ValueError("No accessible live video")
+    return info["url"]
+
+
+class Capture:
+    """One bounded recording session. Publish only closed playable segments."""
+
+    def __init__(self, folder, url, interval, minutes, options, add, local=False):
+        self.folder = folder
+        self.url = url
+        self.interval = max(2 if local else 15, min(300, int(interval)))
+        self.limit = 60 * max(1, min(720, int(minutes)))
+        self.options = options
+        self.add = add
+        self.local = local
+        self.queue = []
+        self.status = "connecting"
+        self.stop_event = threading.Event()
+        self.chat = None
+        self.process = None
+        self.error = ""
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def poll(self):
+        with self.lock:
+            rows, self.queue = self.queue, []
+        return dict(
+            status=self.status,
+            error=self.error,
+            clips=rows,
+            folder=str(self.folder),
+            chat=self.chat.status if self.chat else "",
+        )
+
+    def stop(self):
+        self.stop_event.set()
+        p = self.process
+        if p and p.poll() is None:
+            try:
+                p.stdin.write(b"q\n")
+                p.stdin.flush()
+            except OSError:
+                pass
+
+    def run(self):
+        try:
+            url = str(self.url) if self.local else resolve_live(self.url)
+            if self.stop_event.is_set():
+                self.status = "done"
+                return
+            args = (
+                ["-re"]
+                if self.local
+                else [
+                    "-rw_timeout",
+                    "16000000",
+                    "-protocol_whitelist",
+                    "https,tls,tcp,crypto,httpproxy",
+                ]
+            )
+            cmd = [
+                str(FF),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                *args,
+                "-i",
+                url,
+                "-t",
+                str(self.limit),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "22",
+                "-pix_fmt",
+                "yuv420p",
+                "-force_key_frames",
+                f"expr:gte(t,n_forced*{self.interval})",
+                "-c:a",
+                "aac",
+                "-f",
+                "segment",
+                "-segment_time",
+                str(self.interval),
+                "-reset_timestamps",
+                "1",
+                "Live-%05d.mp4",
+            ]
+            self.process = p = subprocess.Popen(
+                cmd,
+                cwd=self.folder,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=0x08000000,
+            )
+            self.status = "recording"
+            started = time.monotonic()
+            if self.chat:
+                self.chat.thread.start()
+            if self.stop_event.is_set():
+                self.stop()
+            j = 0
+            while True:
+                file = self.folder / f"Live-{j:05}.mp4"
+                finished = p.poll() is not None
+                if file.exists() and (
+                    finished or (self.folder / f"Live-{j + 1:05}.mp4").exists()
+                ):
+                    j += 1
+                    try:
+                        meta = inspect(file)
+                    except Exception:
+                        continue
+                    dur = meta["duration"]
+                    if dur < 0.2:
+                        continue
+                    try:
+                        options = dict(self.options or {})
+                        if self.chat:
+                            begin = started + (j - 1) * self.interval
+                            options["chat"] = [
+                                v - begin
+                                for v in self.chat.events
+                                if begin <= v < begin + dur
+                            ]
+                            options.update(delay=-3, chatWeight=4)
+                            self.chat.events[:] = [
+                                v for v in self.chat.events if v >= begin + dur
+                            ]
+                        hits = (
+                            engine.analyze(file, 0, dur, options, [])
+                            if self.options
+                            else []
+                        )
+                    except Exception:
+                        self.error = "scan"
+                        hits = []
+                    with self.lock:
+                        self.queue.append([self.add(file), file.name, dur, hits])
+                    continue
+                if finished:
+                    break
+                if (
+                    shutil.disk_usage(self.folder).free < 256 * 1024 * 1024
+                    and not self.stop_event.is_set()
+                ):
+                    self.error = "space"
+                    self.stop()
+                if self.stop_event.is_set():
+                    try:
+                        p.wait(timeout=6)
+                    except subprocess.TimeoutExpired:
+                        p.terminate()
+                time.sleep(0.25)
+            if not self.stop_event.is_set() and (p.returncode or j == 0):
+                self.error = "connection"
+            self.status = "done"
+        except Exception:
+            self.error = "connection"
+            self.status = "done"
+        finally:
+            if self.chat:
+                self.chat.done.set()
+            if self.process:
+                if self.process.poll() is None:
+                    self.process.terminate()
+                self.process.wait()
+                self.process.stdin.close()
+
+
+def helpers(path, start, end, ff, audio):
+    if audio:
+        return engine.envelope(path, start, end)
+    import base64
+
+    step = max(0.01, (end - start) / 12)
+    raw = ff(
+        [
+            "-ss",
+            start,
+            "-i",
+            path,
+            "-t",
+            end - start,
+            "-vf",
+            f"fps=1/{step}:round=up,scale=176:100:force_original_aspect_ratio=increase,crop=176:100,tile=12x1",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "mjpeg",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]
+    )
+    return base64.b64encode(raw).decode("ascii")
+
+
+def stream_folder(base):
+    root = Path(base or Path.home() / "Videos" / "ClipForge")
+    root.mkdir(exist_ok=True, parents=True)
+    if shutil.disk_usage(root).free < 512 * 1024 * 1024:
+        raise ValueError("Not enough disk space")
+    return Path(tempfile.mkdtemp(prefix="Stream-", dir=root))
