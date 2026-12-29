@@ -5,6 +5,21 @@ ROOT = Path(os.environ["LOCALAPPDATA"]) / "ClipForge"
 PREF = ROOT / "workspace.json"
 
 
+def model_root():
+    try:
+        p = Path(json.loads((ROOT / "location.json").read_text("utf8")))
+        if (
+            p.is_absolute()
+            and p.name == "models"
+            and not p.drive.startswith(chr(92))
+            and p.is_dir()
+        ):
+            return p
+    except (ValueError, OSError, TypeError):
+        pass
+    return ROOT / "models"
+
+
 def read():
     try:
         return json.loads(PREF.read_text("utf8"))

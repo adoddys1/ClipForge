@@ -2,7 +2,7 @@ import os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error,
 from pathlib import Path
 
 os.environ["OPENBLAS_NUM_THREADS"] = "4"
-import finishing
+import finishing, library6, compositor
 import discovery, semantic, advanced, sharing, production, json, shutil
 import webview, bottle, engine, perception, settings, providers, threading
 
@@ -22,6 +22,7 @@ def add(path):
 
 
 rings = add(ROOT / "rings.mp4")
+motions = {name: add(ROOT / "motion" / (name + ".mp4")) for name in compositor.LOOPS}
 advanced.app = sys.modules[__name__]
 
 
@@ -37,7 +38,7 @@ def home():
             "__SCRIPT__",
             "\n".join(
                 (ROOT / f).read_text("utf8")
-                for f in ["editor.js", "automation.js", "extensions.js"]
+                for f in ["editor.js", "automation.js", "extensions.js", "studio6.js"]
             ),
         )
         .replace("__LOCALE__", lang)
@@ -101,6 +102,12 @@ def ass(o, w, h, top):
     scale = min(w, h)
     fs = round(scale * o["size"] / 100)
     outline = round(scale * o["stroke"] / 500, 1)
+    edge = o.get("textEdge", "#101010")
+    edge = (
+        (edge[5:7] + edge[3:5] + edge[1:3])
+        if re.fullmatch("#[a-fA-F0-9]{6}", edge)
+        else "101010"
+    )
     txt = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -109,13 +116,21 @@ ScaledBorderAndShadow: yes
 WrapStyle: 0
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{font},{fs * 1.12},{color},&HFFFFFF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,{outline},1,5,40,40,0,1
-Style: Title,Arial,{scale * 0.09},&H00FFFFFF,&HFFFFFF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,{scale * 0.008},1,5,40,40,0,1
+Style: Sub,{font},{fs * 1.12},{color},&HFFFFFF,&H00{edge},&H78000000,-1,0,0,0,100,100,0,0,1,{outline},1,5,40,40,0,1
+Style: Lower,Arial,{scale * finishing.limit(o.get("lowerSize", 6), 2, 18) / 100},&H00FFFFFF,&HFFFFFF,&H00{edge},&H78000000,-1,0,0,0,100,100,0,0,1,{scale * 0.006},1,5,40,40,0,1
+Style: Title,Arial,{scale * finishing.limit(o.get("titleSize", 9), 2, 18) / 100},&H00FFFFFF,&HFFFFFF,&H00{edge},&H78000000,-1,0,0,0,100,100,0,0,1,{scale * 0.008},1,5,40,40,0,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
+    txt += compositor.decorations(o, w, h)
+
     def event(start, end, style, y, text, trusted=False):
+        x = (
+            round(w * finishing.limit(o.get("titleX", 50), 0, 100) / 100)
+            if style == "Title"
+            else w // 2
+        )
         s = (
             " ".join(text.split())
             .replace("\\", "／")
@@ -124,7 +139,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         )
         if trusted:
             s = text
-        return f"Dialogue: 0,{timestamp(start)},{timestamp(end)},{style},,0,0,0,,{{\\pos({w // 2},{round(y)})}}{s}\n"
+        return f"Dialogue: 0,{timestamp(start)},{timestamp(end)},{style},,0,0,0,,{{\\pos({x},{round(y)})}}{s}\n"
 
     if o["title"]:
         txt += event(
@@ -147,7 +162,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             (h - top) / 2 if o.get("flip") else (h + top) / 2,
             o["loopText"],
         )
-    for s, e, t in o["subs"]:
+    for s, e, t, *timing in o["subs"]:
         lo = max(s, o["start"])
         hi = min(e, o["end"])
         if hi > lo:
@@ -158,7 +173,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 .replace("}", ")")
             )
             for a, b, word in finishing.karaoke(
-                t, s, e, o.get("words"), o.get("accentWord", "#dafa55")
+                t,
+                s,
+                e,
+                o.get("words"),
+                o.get("accentWord", "#dafa55"),
+                timing[0] if timing else None,
             ):
                 if a < hi and b > lo:
                     txt += event(
@@ -173,6 +193,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def render(o, dest):
+    if o.get("promo") in sources and (
+        o.get("adFreeze")
+        or o.get("adTimes")
+        or o.get("adAlign")
+        or o.get("adTone") in ("dim", "blur")
+        or o.get("adSize")
+    ):
+        return compositor.with_breaks(o, dest, sys.modules[__name__])
+    o = compositor.configure(o, sys.modules[__name__])
+    fps = 60 if o.get("fps60") else 30
     w, h = {"v": (9, 16), "h": (16, 9), "q": (9, 9)}[o["shape"]]
     k = 80 if o["quality"] == "720" else 120
     w *= k
@@ -180,9 +210,18 @@ def render(o, dest):
     top = round(h * o["split"] / 200) * 2 if o["bg"] else h
 
     path = sources[o["id"]]
+    wide = []
+    if o.get("autoCam"):
+        o["camera"] = finishing.follow(path, o["start"], o["end"], 1, True) or o.get(
+            "camera"
+        )
+    if o.get("cinema"):
+        o.update(softBars=True, fit="cover")
     points = (
-        finishing.follow(path, o["start"], o["end"], w / top)
-        if o.get("tracking")
+        finishing.follow(
+            path, o["start"], o["end"], w / top, wide=wide if o.get("cinema") else None
+        )
+        if o.get("tracking") or o.get("cinema")
         else []
     )
 
@@ -193,7 +232,7 @@ def render(o, dest):
             else (0.5, 0.5)
         )
         if fit == "stretch":
-            return f"scale={w}:{ht},setsar=1,fps=30,format=yuv420p"
+            return f"scale={w}:{ht},setsar=1,fps={fps},format=yuv420p"
         if fit == "cover":
             zoom = min(2, max(1, float(o.get("zoom", 100)) / 100)) if main else 1
             if main and points:
@@ -202,10 +241,10 @@ def render(o, dest):
                     finishing.crop_expr(points, 2, y),
                 )
             zw, zh = round(w * zoom / 2) * 2, round(ht * zoom / 2) * 2
-            return f"scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{ht}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,fps=30,format=yuv420p"
+            return f"scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{ht}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,fps={fps},format=yuv420p"
         if main and o.get("softBars"):
-            return f"split[blurred][center];[blurred]scale={w}:{ht}:force_original_aspect_ratio=increase,crop={w}:{ht},boxblur=18:3[back];[center]scale={w}:{ht}:force_original_aspect_ratio=decrease[front];[back][front]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,format=yuv420p"
-        return f"scale={w}:{ht}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{ht}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
+            return f"split[blurred][center];[blurred]scale={w}:{ht}:force_original_aspect_ratio=increase,crop={w}:{ht},boxblur=18:3[back];[center]scale={w}:{ht}:force_original_aspect_ratio=decrease[front];[back][front]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps},format=yuv420p"
+        return f"scale={w}:{ht}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{ht}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p"
 
     length = o["end"] - o["start"]
     if length <= 0:
@@ -217,9 +256,22 @@ def render(o, dest):
         if bounds and min(bounds[:2]) > 30
         else ""
     )
+    if o.get("autoBlur"):
+        crop = compositor.auto_masks(o, sys.modules[__name__]) + crop
     graph = "[0:v]" + crop + resize(top, o["fit"])
+    if wide:
+        periods = "+".join(f"between(t,{a},{b})" for a, b in wide)
+        graph += (
+            "[portrait];[0:v]"
+            + crop
+            + resize(top, "contain")
+            + f"[full];[portrait][full]overlay=enable='{periods}'"
+        )
     if o["bg"]:
-        args += ["-stream_loop", "-1", "-i", sources[o["bg"]]]
+        args += ["-stream_loop", "-1"]
+        if o.get("motion") and o.get("finale"):
+            args += ["-ss", round((-length) % 4, 4)]
+        args += ["-i", sources[o["bg"]]]
         graph += (
             "[hi];[1:v]"
             + resize(h - top, o.get("bgFit", "contain"), False)
@@ -237,12 +289,22 @@ def render(o, dest):
         camWidth = int(w * finishing.limit(o.get("camWidth", 34), 8, 100) / 200) * 2
         camX = finishing.limit(o.get("camX", 2), 0, 100) / 100
         camY = finishing.limit(o.get("camY", 2), 0, 100) / 100
-        graph += f"[bottom];[0:v]crop=iw*{cw}:ih*{ch}:iw*{x}:ih*{y},scale={camWidth}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuv420p[cam];[bottom][cam]overlay=(W-w)*{camX}:(H-h)*{camY}"
+        camHeight = int(h * finishing.limit(o.get("camHeight", 100), 5, 100) / 200) * 2
+        if o.get("camFit") in ("black", "blur"):
+            if o["camFit"] == "black":
+                layout = f"pad={camWidth}:{camHeight}:(ow-iw)/2:(oh-ih)/2"
+            else:
+                layout = f"split[cam1][cam2];[cam1]scale={camWidth}:{camHeight}:force_original_aspect_ratio=increase,crop={camWidth}:{camHeight},boxblur=10:2[camBase];[camBase][cam2]overlay=(W-w)/2:(H-h)/2"
+        else:
+            layout = "null"
+        graph += f"[bottom];[0:v]crop=iw*{cw}:ih*{ch}:iw*{x}:ih*{y},scale={camWidth}:{camHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,{layout},format=yuv420p[cam];[bottom][cam]overlay=(W-w)*{camX}:(H-h)*{camY}"
     if o.get("blur"):
         bx, by, bw, bh = [max(0, min(100, float(v))) for v in o["blur"]]
         bw, bh = max(16, int(w * bw / 200) * 2), max(16, int(h * bh / 200) * 2)
         bx, by = min(w - bw, int(w * bx / 200) * 2), min(h - bh, int(h * by / 200) * 2)
         graph += f",split=2[base][patch];[patch]crop={bw}:{bh}:{bx}:{by},boxblur=4:3[soft];[base][soft]overlay={bx}:{by}"
+    for index, box in enumerate(o.get("masks", [])[:8]):
+        graph = compositor.mask(graph, box, w, h, index)
     graph, audio = finishing.graph_filters(graph, args, o, sources, w, h, top, length)
     graph += ",ass=clip.ass:fontsdir=.[out]"
     with tempfile.TemporaryDirectory(dir=cache) as wd:
@@ -357,6 +419,9 @@ def stop_all():
 
 
 class Api(advanced.Features):
+    def gallery(self):
+        return motions
+
     def intro(self, ids):
         return discovery.openings([sources[k] for k in ids])
 
@@ -476,7 +541,7 @@ class Api(advanced.Features):
     def install_app(self):
         if not getattr(sys, "frozen", False):
             raise ValueError("EXE only")
-        dest = settings.ROOT / "ClipForge-0.5.exe"
+        dest = settings.ROOT / "ClipForge-0.6.exe"
         dest.parent.mkdir(exist_ok=True, parents=True)
         if dest.resolve() != Path(sys.executable).resolve():
             shutil.copyfile(sys.executable, dest)
@@ -520,7 +585,11 @@ class Api(advanced.Features):
                     raise ValueError(
                         "Use Studio+ > Save draft for generated backgrounds"
                     )
-                payload["background"] = str(sources[project["background"]])
+                source_bg = sources[project["background"]]
+                if source_bg.parent == ROOT / "motion":
+                    payload["motion"] = source_bg.stem
+                else:
+                    payload["background"] = str(source_bg)
             for item in payload["items"]:
                 source = sources[item["id"]]
                 if source.is_relative_to(cache):
@@ -548,6 +617,8 @@ class Api(advanced.Features):
             ):
                 raise ValueError("Missing background")
             data["background"] = add(p)
+        if data.get("motion") in motions:
+            data["background"] = motions[data["motion"]]
         attachments = {}
         for style in [data["options"]] + [m.get("style") or {} for m in data["items"]]:
             for kind in ["promo", "logo", "fontId"]:
@@ -675,6 +746,7 @@ class Api(advanced.Features):
         try:
             render(o, stage)
             stage.rename(target)
+            library6.log_export(target)
         finally:
             stage.unlink(missing_ok=True)
 
@@ -685,6 +757,28 @@ class Api(advanced.Features):
         )
         if r:
             return [add(r[0]), Path(r[0]).name]
+
+    def channel_video(self, key):
+        if not re.fullmatch(r"[-\w]{11}", key, re.ASCII):
+            raise ValueError("Invalid video")
+        folder = (
+            Path(settings.read().get("output") or Path.home() / "Videos" / "ClipForge")
+            / "Channels"
+        )
+        folder.mkdir(exist_ok=True, parents=True)
+        for file in folder.glob(key + ".*"):
+            if file.is_file() and file.suffix.lower() in production.VIDEO:
+                return [add(file), key]
+        ident, name = download("https://www.youtube.com/watch?v=" + key)
+        path = sources[ident]
+        if path.suffix.lower() not in production.VIDEO:
+            raise ValueError("Invalid video format")
+        dest = folder / (key + path.suffix)
+        with path.open("rb") as src, dest.with_suffix(".partial").open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        dest.with_suffix(".partial").rename(dest)
+        sources[ident] = dest
+        return [ident, name]
 
     def link(self, url, limits=None):
         return download(url, limits)
@@ -728,6 +822,7 @@ class Api(advanced.Features):
         try:
             render(o, stage)
             os.replace(stage, target)
+            library6.log_export(target)
             return str(target)
         finally:
             stage.unlink(missing_ok=True)
@@ -775,11 +870,16 @@ if __name__ == "__main__":
                 for _, frame in semantic.frames(ROOT / "rings.mp4", 0, 1, 1):
                     assert semantic.model("clip").clip(frame).size == 512
             semantic.release()
+            assert len(motions) == 7 and all(
+                sources[k].is_file() for k in motions.values()
+            )
+            assert "process6(" in home()
             test = engine.transcribe(sample_path, 0, 10, "ru")
             assert len(test) >= 8, test
             sample = dict(
                 id=rings,
-                bg=rings,
+                fps60=True,
+                bg=motions["orbit"],
                 quality="720",
                 shape="v",
                 split=55,
@@ -801,10 +901,18 @@ if __name__ == "__main__":
                 traceback.print_exc(file=log)
             sys.exit(1)
         sys.exit(0)
+    if "--install-update" in sys.argv and getattr(sys, "frozen", False):
+        Api().install_app()
+    elif settings.read().get("advanced", {}).get("updates"):
+        try:
+            if library6.install_update():
+                sys.exit(0)
+        except Exception:
+            pass
     webview.settings["ALLOW_FILE_URLS"] = False
     maximized = threading.Event()
     window = webview.create_window(
-        "ClipForge 0.5",
+        "ClipForge 0.6",
         app,
         frameless=True,
         easy_drag=False,

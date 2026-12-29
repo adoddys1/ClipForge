@@ -16,7 +16,7 @@ function monitorPanel() {
     return '<details><summary>' + T('Автоматизация каналов', 'Channel monitoring') + ' · ' + channels().length + '</summary>' +
         hint(T('Пока ClipForge открыт. Токен чата действует до выхода.', 'While ClipForge is open. Chat token expires on exit.')) +
         channels().map((c, k) => '<div class="row"><small class="grow">' + esc(c.url) + ' · ' + esc(monitors.get(c.url)?.state || '—') + '</small>' + button('watch' + k, c.enabled ? T('Отключить', 'Disable') : T('Включить', 'Enable'), 'on') + button('forget' + k, '×') + '</div>').join('') +
-        duo(num('poll', T('Проверять раз в, мин', 'Poll every, min'), f.poll || 5, 1, 180) + num('hour', T('Клипов в час', 'Clips per hour'), f.hour || 10, 1, 120)) +
+        channelOptions6() + duo(num('poll', T('Проверять раз в, мин', 'Poll every, min'), f.poll || 5, 1, 180) + num('hour', T('Клипов в час', 'Clips per hour'), f.hour || 10, 1, 120)) +
         duo(num('liveWeight', T('Вес чата', 'Chat weight'), 4, 0, 10) + num('liveDelay', T('Сдвиг чата, с', 'Chat offset, s'), -3, -60, 60)) +
         check('after', T('Анализировать после эфира', 'Analyze when recording ends'), false) +
         check('liveSpeech', T('Учитывать речь Whisper', 'Include Whisper speech'), false) +
@@ -26,6 +26,10 @@ function monitorPanel() {
 function streamPlan() {
     return {
         url: val('url'),
+        kind: val('watchKind'),
+        style: prefs.presets[+val('watchStyle')]?.style || null,
+        total: number('top6'),
+        whole: $('whole6').checked,
         interval: number('interval'),
         minutes: number('minutes'),
         poll: number('poll'),
@@ -43,7 +47,7 @@ function connectChat() {
     return {
         login: val('login'),
         channel: val('channel') || val('url').match(/^https:\/\/(?:www\.)?twitch\.tv\/(\w+)/i)?.[1] || '',
-        token: val('ircKey').replace(/^oauth:/i,'')
+        token: val('ircKey').replace(/^oauth:/i, '')
     }
 }
 async function watchChannel(c) {
@@ -55,6 +59,7 @@ async function watchChannel(c) {
     }
     monitors.set(c.url, entry)
     try {
+        if (c.kind === 'feed') return await watchUploads(c, entry)
         const active = await api.is_live(c.url)
         if (!c.enabled || !channels().includes(c)) return
         entry.state = active ? T('В эфире', 'Online') : T('Ожидание', 'Waiting')
@@ -75,7 +80,10 @@ async function schedule() {
     c.url = ensureChannel(c.url);
     c.enabled = true;
     c.scan = true
-    if (!confirm(T('Автоматически записывать этот канал, пока ClipForge открыт, включая следующие запуски?', 'Automatically record this channel while ClipForge is open, including future launches?') + '\n' + c.url)) return
+    if (c.kind === 'feed') {
+        if (!confirm(T('Скачивать и анализировать новые публичные записи канала YouTube при открытом приложении?', 'Download and analyze new public uploads while the app is open?') + '\n' + c.url)) return
+        c.seen = (await api.channel_feed(c.url)).map(x => x[0])
+    } else if (!confirm(T('Автоматически записывать этот канал, пока ClipForge открыт, включая следующие запуски?', 'Automatically record this channel while ClipForge is open, including future launches?') + '\n' + c.url)) return
     let old = channels().find(x => x.url === c.url)
     if (old) {
         Object.assign(old, c);
@@ -105,6 +113,10 @@ async function watchChange(k, remove) {
 async function launchStream(c, irc, auto) {
     let opts = c.scan ? {
         mode: 'peaks',
+        smart: true,
+        whole: !!c.whole,
+        total: c.total || 10,
+        adaptive: true,
         rise: 2,
         volume: 1,
         speech: 2,
@@ -129,6 +141,8 @@ async function launchStream(c, irc, auto) {
     streams.set(id, {
         path,
         url: c.url,
+        whole: !!opts?.whole,
+        style: c.style,
         state: '…',
         auto
     });

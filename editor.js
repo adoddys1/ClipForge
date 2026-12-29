@@ -432,10 +432,13 @@ function paint(t = video.currentTime) {
         row = lines[k]
     if (!row || row[1] < t) k = -1
     let text = k < 0 ? '' : clean(row[2]);
+    $('lower6').hidden = !!state.lowerTime && t - m.lo > state.lowerTime
+    $('part6').hidden = !!state.titleDuration && t - m.lo > state.titleDuration
     $('headline').hidden = !!state.titleDuration && t - m.lo > state.titleDuration
     if (k >= 0 && text && state.words !== 'plain') {
         let words = text.split(/\s+/),
             j = Math.min(words.length - 1, Math.floor((t - row[0]) / (row[1] - row[0]) * words.length))
+        if (row[3]?.length === words.length) j = Math.max(0, row[3].findLastIndex(([a]) => a <= t))
         if (state.words === 'word') $('cap').textContent = words[j]
         else {
             $('cap').innerHTML = words.map((w, i) => j === i ? '<strong>' + esc(w) + '</strong>' : esc(w)).join(' ');
@@ -483,7 +486,7 @@ video.onerror = () => {
     if (current()) status(T('Формат не поддержан. В меню проекта выберите конвертацию.', 'Unsupported format. Use Project → Convert.'))
 }
 
-function clean(s,censor=state.censor) {
+function clean(s, censor = state.censor) {
     return censor ? s.replace(/(^|[^\p{L}])(бля[дт]\p{L}*|хуй\p{L}*|пизд\p{L}*|еба\p{L}*|fuck\p{L}*|shit)(?=$|[^\p{L}])/giu, '$1***') : s
 }
 
@@ -533,10 +536,32 @@ function size() {
         color: state.color,
         webkitTextStroke: scalePx * state.stroke / 250 + 'px #101010'
     })
-    $('headline').textContent = current() ? optionsFor(current()).title : state.title;
+    const active = current() ? optionsFor(current()) : state
+    $('headline').textContent = active.title
+    for (const key of ['lower', 'part']) {
+        const node = $(key + '6')
+        node.textContent = key === 'part' ? active.partLabel || '' : state.lowerText || ''
+        Object.assign(node.style, {
+            left: state[key + 'X'] + '%',
+            top: state[key + 'Y'] + '%',
+            fontSize: scalePx * (state[key + 'Size'] || state.titleSize || 9) / 100 + 'px'
+        })
+    }
+    $('blurMarks6').replaceChildren()
+    for (const [x, y, w, h] of state.masks || []) {
+        let mark = document.createElement('span')
+        Object.assign(mark.style, {
+            left: x + '%',
+            top: y + '%',
+            width: w + '%',
+            height: h + '%'
+        })
+        $('blurMarks6').appendChild(mark)
+    }
     Object.assign($('headline').style, {
         top: (state.titleY || (B === 100 ? 75 : B)) + '%',
-        fontSize: scalePx * .09 + 'px'
+        left: (state.titleX ?? 50) + '%',
+        fontSize: scalePx * (state.titleSize || 9) / 100 + 'px'
     })
     $('safe').hidden = !state.safe;
     $('mask').hidden = !state.mask
@@ -587,6 +612,7 @@ function updateTrim() {
 function trim(edge, v) {
     let m = current();
     if (!m) return
+    m.edited = true
     let min = Math.min(.2, m.b - m.a)
     if (edge === 'begin') {
         m.lo = clamp(v, m.a, m.hi - min);
@@ -817,7 +843,10 @@ function lineSave(remove) {
         text = val('phrase')
     if (!remove && (!text || b <= a)) throw Error(T('Проверьте текст и время', 'Check text and times'))
     const lines = allCues().filter((_, j) => j !== k)
-    if (!remove) lines.push([a, b, text]);
+    if (!remove) {
+        const original = allCues()[k]
+        lines.push(original?.[3] && original[0] === a && original[1] === b && original[3].length === text.split(/\s+/).length ? [a, b, text, original[3]] : [a, b, text])
+    }
     cues[m.id] = lines.sort((a, b) => a[0] - b[0])
     closeBox();
     transcript();
@@ -882,11 +911,14 @@ async function transcribe() {
         for (let [s, e, t] of words) {
             let last = lines.at(-1)
             if (!last || count >= n || s - last[1] > .6 || /[?!。.]$/.test(last[2])) {
-                lines.push([s, e, t]);
+                lines.push([s, e, t, [
+                    [s, e]
+                ]]);
                 count = 1
             } else {
                 last[1] = e;
                 last[2] += ' ' + t;
+                last[3].push([s, e]);
                 count++
             }
         }
@@ -988,6 +1020,7 @@ const types = () => ({
     peaks: T('Лучшие моменты', 'Highlights'),
     clip: T('CLIP · описание сцены', 'CLIP · visual search'),
     e5: T('E5 · смысл реплик', 'E5 · dialogue meaning'),
+    category: T('Кино · по типу сцены', 'Film · by category'),
     movie: T('Кино · смена сцен', 'Film · scene changes'),
     parts: T('По длительности', 'By duration'),
     count: T('По числу частей', 'By part count')
@@ -1008,10 +1041,11 @@ function findBox() {
         duo(label(T('Режим', 'Mode'), select('mode', types(), f.mode || 'peaks')) + label(T('Область', 'Scope'), select('scope', {
             cut: T('Выбранный клип', 'Selection'),
             source: T('Весь файл', 'Entire file'),
-            series: T('Все исходники', 'All sources')
+            series: T('Все исходники', 'All sources'),
+            picked: T('Выбранные серии', 'Selected episodes')
         }, 'cut'))) +
         duo(num('seconds', T('Длина, с', 'Length, s'), f.seconds || 30, 4, 180) + num('limit', T('Клипов на файл', 'Clips per file'), f.limit || 6, 1, 250)) +
-        searchExtras(f) + '<div id="peakOpts">' + duo(num('before', T('До события, %', 'Before event, %'), typeof f.before === "number" ? Math.round(f.before * 100) : 58, 0, 95) + num('gap', T('Интервал, с', 'Spacing, s'), f.gap || 0, 0, 3600)) +
+        searchExtras(f) + search6(f) + '<div id="peakOpts">' + duo(num('before', T('До события, %', 'Before event, %'), typeof f.before === "number" ? Math.round(f.before * 100) : 58, 0, 95) + num('gap', T('Интервал, с', 'Spacing, s'), f.gap || 0, 0, 3600)) +
 
         '<details><summary>' + T('Звук, чат и точность', 'Sounds, chat and accuracy') + '</summary>' +
         duo(num('rise', T('Всплески', 'Peaks'), f.rise ?? 2, 0, 10) + num('volumeW', T('Громкость', 'Volume'), f.volume ?? 1, 0, 10) + num('talk', T('Реплики', 'Speech'), f.speech ?? 2, 0, 10) + num('threshold', T('Порог AST, %', 'AST threshold, %'), (f.threshold ?? .12) * 100, 1, 99)) +
@@ -1021,6 +1055,7 @@ function findBox() {
         check('exclude', T('Исключить найденные моменты', 'Exclude previous matches'), true) +
         button('detect', T('Найти офлайн', 'Find offline'), 'prime') + duo(button('ai', T('Поиск через API', 'AI search'), 'on') + button('speech', T('Создать субтитры', 'Transcribe'), 'on'))), 'find', true)
     $('mode').onchange = () => {
+        $('genres6').hidden = val('mode') !== 'category';
         $('movieOpts').hidden = val('mode') !== 'movie';
         $('peakOpts').hidden = val('mode') !== 'peaks'
     }
@@ -1049,6 +1084,7 @@ async function detect() {
     }
     for (let k in events()) f[k] = $(k) ? number(k) : 0
     fetchOptions(f);
+    setSearch6(f);
     prefs.search = f;
     save()
     let extra = {
@@ -1060,41 +1096,9 @@ async function detect() {
     if (!['peaks', 'clip', 'e5'].includes(f.mode)) extra.keywords = ''
     let scope = val('scope'),
         targets = scope === 'series' ? rows.filter(m => m.original) : [current()]
-    await run(T('Анализирую', 'Analyzing'), async () => {
-        let start = rows.length
-        let openings = f.intro && targets.length > 1 ? await api.intro(targets.map(m => m.id)) : []
-        for (let j = 0; j < targets.length; j++) {
-            let m = targets[j],
-                a = scope === 'cut' ? m.lo : 0,
-                b = scope === 'cut' ? m.hi : m.duration
-            let avoid = exclude ? rows.filter(x => x.id === m.id && !x.original && x !== m).map(x => [x.lo, x.hi]) : []
-            avoid.push(...(openings[j] || []))
-            if (f.autoSpeech && !(cues[m.id] || []).some(l => l[0] < b && l[1] > a)) {
-                const lines = await api.speech_range(m.id, a, b, prefs.lang || '')
-                cues[m.id] = [...(cues[m.id] || []), ...lines].sort((a, b) => a[0] - b[0])
-            }
-            let hits = await api.detect(m.id, a, b, {
-                ...f,
-                ...extra,
-                exclude: avoid
-            }, cues[m.id] || [])
-            for (let [s, e, r] of hits) {
-                if (exclude && avoid.some(([x, y]) => Math.abs(x - s) < .05 && Math.abs(y - e) < .05)) continue
-                if (en) r = r.replace('Всплеск', 'Peak').replace('Громче фона на', 'Above background').replace('дБ', 'dB').replace('Часть', 'Part').replace('Фраза', 'Phrase')
-                rows.push(newItem(m.id, m.name, m.duration, s, e, r, false))
-            }
-            analysisStep(j + 1, targets.length)
-        }
-        if (rows.length > start) {
-            favorites = false;
-            filter = 1;
-            await choose(start);
-            $('thumb' + start)?.scrollIntoView({
-                block: 'nearest'
-            })
-        } else list()
-        status(T('Новых клипов ', 'New clips ') + (rows.length - start))
-    })
+    if (scope === 'picked') targets = rows.filter(m => m.original && chosen6.has(m.id))
+    if (!targets.length) return series6()
+    return process6(makePlan6(f, extra, scope, exclude, targets))
 }
 
 function shareBox() {
@@ -1129,22 +1133,14 @@ function broadcastBox() {
         '<p>' + T('Доступные трансляции Twitch, Kick, YouTube, VK, TikTok или HTTPS .m3u8. Записи останутся в папке экспорта.', 'Public Twitch, Kick, YouTube, VK, TikTok or HTTPS .m3u8. Recordings stay in your output folder.') + '</p>' +
         field('url', T('Ссылка на эфир', 'Stream URL'), '', 'url') +
         duo(num('interval', T('Размер части, с', 'Segment, s'), 60, 15, 300) + num('minutes', T('Лимит, мин', 'Limit, min'), 60, 1, 720)) +
-        monitorPanel() + '<details><summary>Twitch IRC · ' + T('чат', 'chat') + '</summary>' + field('login', 'Twitch login') + field('channel', T('Канал · авто из Twitch URL','Channel · auto from Twitch URL')) + field('ircKey', 'OAuth · chat:read', '', 'password', 'autocomplete="off"') + '</details>' + check('autoStream', T('Искать моменты после каждой части', 'Scan each completed segment'), false) + button('record', T('Начать запись', 'Start recording'), 'prime')) + button('folder', T('Открыть папку', 'Open folder')), 'live')
+        monitorPanel() + '<details><summary>Twitch IRC · ' + T('чат', 'chat') + '</summary>' + field('login', 'Twitch login') + field('channel', T('Канал · авто из Twitch URL', 'Channel · auto from Twitch URL')) + field('ircKey', 'OAuth · chat:read', '', 'password', 'autocomplete="off"') + '</details>' + check('autoStream', T('Искать моменты после каждой части', 'Scan each completed segment'), false) + button('record', T('Начать запись', 'Start recording'), 'prime')) + button('folder', T('Открыть папку', 'Open folder')), 'live')
 }
 async function pollStream(id) {
     try {
         let result = await api.stream_status(id),
             start = rows.length
         streams.get(id).state = result.status + ' ' + result.chat
-        for (let [id, name, duration, hits, lines] of result.clips) {
-            if (lines?.length) cues[id] = lines
-            rows.push(newItem(id, name, duration))
-            for (let [s, e, label] of hits) {
-                rows.push(newItem(id, name, duration, s, e, label, false));
-                enqueueAuto(rows.at(-1), 'live')
-            }
-        }
-        if (rows.length > start) {
+        if (addSession6(id, result)) {
             if (!start) await choose(0);
             else {
                 list();
@@ -1152,6 +1148,7 @@ async function pollStream(id) {
             }
         }
         if (!busy) status(result.error === 'connection' ? T('Эфир недоступен или соединение прервано', 'Stream unavailable or interrupted') : result.error === 'scan' ? T('Записано без анализа', 'Recorded without analysis') : result.status === 'done' ? result.folder : result.status === 'recording' ? T('Идёт запись · ', 'Recording · ') + result.folder : T('Подключение…', 'Connecting…'))
+        if (result.error === 'assembly') status(T('Не получилось объединить. Части сохранены', 'Assembly failed. Segments kept'))
         if (result.error === 'space') status(T('Мало места. Запись остановлена.', 'Recording stopped. Low disk space.'))
         if (result.status === 'done') {
             streams.delete(id);
@@ -1174,8 +1171,8 @@ function exportBox() {
     if (!current()) return openBox()
     show(T('Экспорт MP4', 'Export MP4'), section('<h3>' + esc(cutLabel(current())) + '</h3>' +
         label(T('Качество', 'Quality'), select('quality', {
-            '720': '720p · 30 fps',
-            '1080': '1080p · 30 fps'
+            '720': '720p · ' + (state.fps60 ? 60 : 30) + ' fps',
+            '1080': '1080p · ' + (state.fps60 ? 60 : 30) + ' fps'
         }, state.quality)) +
         duo(button('sample', T('Тест · 8 секунд', 'Test · 8 seconds'), 'on') + button('pub', T('Публикации', 'Publishing'), 'on')) + button('single', T('Сохранить текущий', 'Export current'), 'prime') +
         duo(button('favorites', T('Избранное', 'Favorites') + ' · ' + rows.filter(m => m.fav).length, 'on') + button('batch', T('Все клипы', 'All clips') + ' · ' + rows.filter(m => !m.original).length, 'on')) +
@@ -1382,6 +1379,10 @@ async function loadProject() {
 }
 
 function resetProject() {
+    plan6 = null;
+    marked6.clear();
+    chosen6.clear();
+    cuts6 = {};
     sharedStyle = null;
     ++job;
     queue = [];
@@ -1423,7 +1424,7 @@ function toggle(k) {
     if (k === 'faces' && state.faces) return face()
 }
 async function action(a) {
-    if (busy && !['queue', 'pause', 'min', 'max', 'quit', 'close', 'volume', 'stop', 'broadcast'].includes(a)) return
+    if (busy && !['pauseAnalysis6', 'queue', 'pause', 'min', 'max', 'quit', 'close', 'volume', 'stop', 'broadcast'].includes(a)) return
     if (a === 'schedule') return schedule()
     if (/^(watch|forget)\d+$/.test(a)) return watchChange(+a.match(/\d+/)[0], a.startsWith('forget'))
     if (Object.hasOwn(extraActions, a)) return extraActions[a]()
@@ -1762,6 +1763,7 @@ async function action(a) {
         case 'own': {
             let picked = a === 'own' ? await api.pick() : [builtin]
             if (picked) {
+                state.loopChoice = '';
                 bgId = picked[0];
                 bg.src = '/media/' + bgId;
                 state.bg = true;
@@ -1966,6 +1968,8 @@ async function init() {
     layoutNow();
     resetProject();
     status(T('Готово', 'Ready'))
+    $('lib6').textContent = T('Библиотека', 'Library');
+    $('pause6').textContent = T('Пауза', 'Pause');
     initAutomation();
     initExtensions();
     if (!prefs.setup4) settingsBox()

@@ -10,7 +10,9 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 ROOT = Path(__file__).resolve().parent
 BASE = Path(os.environ["LOCALAPPDATA"])
-MODEL = BASE / "ClipForge/models"
+import settings
+
+MODEL = settings.model_root()
 FACE = "face_detection_yunet_2023mar.onnx"
 
 

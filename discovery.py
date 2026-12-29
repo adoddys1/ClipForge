@@ -65,8 +65,9 @@ def captions(path, start, end, lang):
             ):
                 out[-1][1] = b
                 out[-1][2] += " " + text
+                out[-1][3].append([a, b])
             else:
-                out.append([a, b, text])
+                out.append([a, b, text, [[a, b]]])
         start = stop
     return out
 
@@ -74,38 +75,35 @@ def captions(path, start, end, lang):
 def find(path, start, end, opts, lines):
     import production
 
+    import intelligence
+
     o = dict(opts)
+    timed = lines
+    lines = [x[:3] for x in lines]
     limit = int(o["limit"])
     mode = o["mode"]
     if mode == "parts" and o.get("entire"):
         limit = math.ceil((end - start) / o["seconds"])
     o["limit"] = max(1, limit)
-    if mode in ("clip", "e5"):
+    if mode == "peaks" and o.get("smart"):
+        o["limit"] = min(250, max(15, limit * 4))
+    if mode == "category":
+        results = intelligence.category(path, start, end, o, lines)
+    elif mode in ("clip", "e5"):
         results = semantic.rank(path, start, end, o, lines)
     elif mode == "movie":
         results = production.movie_scenes(path, start, end, o)
     else:
-        results = engine.analyze(path, start, end, o, lines)
-    if mode in ("parts", "count") and o.get("rate"):
-        levels = engine.envelope(path, start, end)
-
-        def strength(part):
-            a, b, _ = part
-            samples = levels[int((a - start) * 4) : int((b - start) * 4)]
-            return (
-                float(np.percentile(samples, 90)) - float(np.mean(samples))
-                if samples
-                else 0
-            ) + sum("!" in s or "?" in s for t, _, s in lines if a <= t < b)
-
-        results.sort(key=strength, reverse=True)
+        results = engine.analyze(path, start, end, o, timed)
+    if o.get("smart") or o.get("rate") or o.get("snap"):
+        results = intelligence.refine(path, start, end, o, lines, results)
     blocked = o.get("exclude", [])
     results = [
         r for r in results if not any(min(r[1], b) > max(r[0], a) for a, b in blocked)
     ]
     if o.get("gambling"):
         results = [r for r in results if not semantic.gambling(path, r[0], r[1], lines)]
-    return results
+    return results[:limit]
 
 
 def title(lines, start, end):

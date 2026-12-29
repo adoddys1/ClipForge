@@ -13,6 +13,7 @@
 *.wav
 *.mp4
 !rings.mp4
+!motion/*.mp4
 build/
 dist/
 models/

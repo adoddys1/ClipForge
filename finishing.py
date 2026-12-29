@@ -28,7 +28,7 @@ def font_name(path):
     raise ValueError("Unsupported font name")
 
 
-def follow(path, start, end, ratio, cam=False):
+def follow(path, start, end, ratio, cam=False, wide=None):
     _, model = perception.paths()
     if not model:
         raise ValueError("Install YuNet")
@@ -38,8 +38,8 @@ def follow(path, start, end, ratio, cam=False):
     scale = 640 / max(w, h)
     w *= scale
     h *= scale
-    length = min(end - start, 90 if cam else 240)
-    interval = max(0.4, length / 100)
+    length = end - start
+    interval = max(0.45, length / 80)
     args = perception.media(
         path,
         start,
@@ -57,6 +57,15 @@ def follow(path, start, end, ratio, cam=False):
     last = None
     for j, im in enumerate(samples):
         faces = perception.locate(im, session, True)
+        if wide is not None:
+            xs = [x for strength, x, y in faces if strength >= 12]
+            if not xs or max(xs) - min(xs) > min(w, h * ratio) * 0.78:
+                a = round(j * interval, 3)
+                b = round(min(length, a + interval), 3)
+                if wide and abs(wide[-1][1] - a) < 0.01:
+                    wide[-1][1] = b
+                else:
+                    wide.append([a, b])
         proposals = []
         for strength, x, y in faces:
             x, y = int(x), int(y)
@@ -67,7 +76,13 @@ def follow(path, start, end, ratio, cam=False):
                 if last is None or im[mouth].size == 0
                 else float(np.mean(np.abs(im[mouth].astype("f") - last[mouth])))
             )
-            proposals.append((strength * (1 + min(delta / 25, 1.8)), strength, x, y))
+            weight = strength * (1 + min(delta / 25, 1.8))
+            if cam:
+                edge = max(abs(x - 320) / w, abs(y - 320) / h)
+                weight = (
+                    strength * (1 + 5 * edge) if strength < 0.5 * h else strength * 0.3
+                )
+            proposals.append((weight, strength, x, y))
         last = im
         if not proposals:
             continue
@@ -78,7 +93,20 @@ def follow(path, start, end, ratio, cam=False):
     if not boxes:
         return []
     if cam:
-        _, x, y, sz = np.median(boxes, axis=0)
+        cluster = max(
+            boxes,
+            key=lambda p: sum(
+                abs(p[1] - q[1]) + abs(p[2] - q[2]) < max(20, p[3]) for q in boxes
+            ),
+        )
+        _, x, y, sz = np.median(
+            [
+                q
+                for q in boxes
+                if abs(cluster[1] - q[1]) + abs(cluster[2] - q[2]) < max(20, cluster[3])
+            ],
+            axis=0,
+        )
         ww = min(w, sz * 2.6)
         hh = min(h, sz * 2.15)
         return [
@@ -101,7 +129,7 @@ def follow(path, start, end, ratio, cam=False):
     path = []
     for t, x, y, _ in boxes:
         cx, cy = shift(x, w, h * ratio), shift(y, h, w / ratio)
-        if path:
+        if path and abs(cx - path[-1][1]) < 0.36:
             cx = 0.6 * path[-1][1] + 0.4 * cx
             cy = 0.6 * path[-1][2] + 0.4 * cy
         path.append([round(t, 3), round(cx, 4), round(cy, 4)])
@@ -119,6 +147,9 @@ def crop_expr(points, axis, fallback):
     for j in range(1, min(100, len(points))):
         t = float(points[j - 1][0])
         dt = max(0.01, float(points[j][0]) - t)
+        if abs(val(j) - val(j - 1)) > 0.35:
+            t += dt - 0.02
+            dt = 0.02
         terms.append(f"({val(j) - val(j - 1):.5f})*clip((t-{t})/{dt:.4f},0,1)")
     return "'(" + "+".join(terms) + ")'"
 
@@ -172,7 +203,8 @@ def graph_filters(graph, args, o, sources, w, h, top, duration):
         for j in range(16):
             graph += f",drawtext=text='•':fontcolor=white@0.52:fontsize={10 + j % 10}:x={w * ((j * 0.618) % 1)}:y='mod({j * 91}+t*{45 + j * 4},h)'"
     if o.get("bar"):
-        graph += f"[vbar];color=c=0xdafa55:s={w}x8:r=30:d={duration}[bar];[vbar][bar]overlay=x='-W+W*t/{duration}':y=H-8"
+        barY = "0" if o.get("barTop") else "H-8"
+        graph += f"[vbar];color=c=0xdafa55:s={w}x8:r=30:d={duration}[bar];[vbar][bar]overlay=x='-W+W*t/{duration}':y={barY}"
     audio = "0:a:0?"
     mixes = []
 
@@ -181,9 +213,16 @@ def graph_filters(graph, args, o, sources, w, h, top, duration):
         args.extend(["-stream_loop", "-1", "-i", sources[ident]])
         return index
 
-    if o.get("logo") in sources and o.get("bg"):
+    if o.get("logo") in sources:
         idx = media(o["logo"])
-        graph += f"[beforelogo];[{idx}:v]scale={w // 8}:-2[logo];[beforelogo][logo]overlay=(W-w)/2:{(h - top) // 2 if o.get('flip') else (h + top) // 2}-h/2"
+        size = int(w * limit(o.get("logoSize", 13), 3, 90) / 200) * 2
+        x = limit(o.get("logoX", 50), 0, 100) / 100
+        y = limit(o.get("logoY", 75), 0, 100) / 100
+        xy = f"(W-w)*{x}:(H-h)*{y}"
+        if o.get("bounce") and o.get("bg"):
+            offset = 0 if o.get("flip") else top
+            xy = f"'(W-w)*abs(2*mod(t,1)-1)':'{offset}+max(0,{h - top}-h)*4*pow(mod(t*2,1)-0.5,2)'"
+        graph += f"[beforelogo];[{idx}:v]scale={size}:-2[logo];[beforelogo][logo]overlay={xy}"
     if o.get("promo") in sources:
         idx = media(o["promo"])
         start = limit(o.get("adTime", 1), 0, duration)
@@ -193,7 +232,8 @@ def graph_filters(graph, args, o, sources, w, h, top, duration):
             graph += f"[vad];[{idx}:a]atrim=duration={length},asetpts=PTS-STARTPTS,adelay={int(start * 1000)}:all=1[adtrack];[vad]null"
             mixes.append("[adtrack]")
     if o.get("hits") and o.get("bg"):
-        graph += f"[vloop];aevalsrc='if(lt(mod(t,0.5),0.042),0.12*exp(-95*mod(t,0.5))*sin(2*PI*440*t),0)':s=44100:d={duration}[clicks];[vloop]null"
+        amplitude = limit(o.get("hitVolume", 40), 0, 100) * 0.003
+        graph += f"[vloop];aevalsrc='if(lt(mod(t,0.5),0.042),{amplitude}*exp(-95*mod(t,0.5))*sin(2*PI*440*t),0)':s=44100:d={duration}[clicks];[vloop]null"
         mixes.append("[clicks]")
     if mixes:
         if production.inspect(sources[o["id"]])["tracks"]:
@@ -207,7 +247,7 @@ def graph_filters(graph, args, o, sources, w, h, top, duration):
     return graph, audio
 
 
-def karaoke(text, start, end, mode, color):
+def karaoke(text, start, end, mode, color, timing=None):
     tokens = text.split()
     if not tokens:
         return []
@@ -215,6 +255,14 @@ def karaoke(text, start, end, mode, color):
         color = "#dafa55"
     color = color[5:7] + color[3:5] + color[1:3]
     times = [start + (end - start) * k / len(tokens) for k in range(len(tokens) + 1)]
+    if (
+        timing
+        and len(timing) == len(tokens)
+        and all(start <= a < b <= end for a, b in timing)
+    ):
+        times = [r[0] for r in timing] + [end]
+        if mode == "word":
+            return [(a, b, word) for (a, b), word in zip(timing, tokens)]
     if mode == "word":
         return [(times[k], times[k + 1], word) for k, word in enumerate(tokens)]
     if mode == "karaoke":
@@ -223,7 +271,9 @@ def karaoke(text, start, end, mode, color):
                 times[k],
                 times[k + 1],
                 " ".join(
-                    ("{\\1c&H" + color + "&}" + v + "{\\r}") if k == j else v
+                    ("{\\fscx112\\fscy112\\1c&H" + color + "&}" + v + "{\\r}")
+                    if k == j
+                    else v
                     for j, v in enumerate(tokens)
                 ),
             )

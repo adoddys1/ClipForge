@@ -9,8 +9,10 @@ from functools import lru_cache
 ROOT = Path(__file__).resolve().parent
 ffmpeg = ROOT / "ffmpeg.exe"
 local = Path(os.environ["LOCALAPPDATA"])
+import settings
+
 models = [
-    local / "ClipForge/models/whisper-large-v3-turbo",
+    settings.model_root() / "whisper-large-v3-turbo",
     local / "Klipper/models/whisper-large-v3-turbo",
 ]
 lock = threading.Lock()
@@ -26,7 +28,7 @@ device_mode = "auto"
 device_used = "—"
 small = False
 low_memory = False
-small_path = local / "ClipForge/models/whisper-small"
+small_path = settings.model_root() / "whisper-small"
 
 
 def model_dir():
@@ -196,8 +198,17 @@ def analyze(path, start, end, options, lines):
     text = options.get("keywords", "").casefold().replace("ё", "е")
     phrases = [s.strip() for s in text.split(",") if s.strip()]
     candidates = []
-    levels = [] if phrases else envelope(path, start, end)
-    if levels and max(levels) > -58 and (options["rise"] or options["volume"]):
+    import intelligence
+
+    strict = phrases and not options.get("prioritize")
+    levels = [] if strict else envelope(path, start, end)
+    options["_audio"] = levels
+    options["_centers"] = {}
+    if (
+        levels
+        and max(levels) > -58
+        and (options.get("rise", 2) or options.get("volume", 1))
+    ):
         median = statistics.median(levels)
         for i in range(len(levels)):
             peak = levels[i]
@@ -206,7 +217,9 @@ def analyze(path, start, end, options, lines):
             base = levels[max(0, i - 24) : max(0, i - 2)]
             gain = peak - (sum(base) / len(base) if base else median)
             power = max(0, peak - median)
-            score = min(gain, 30) * options["rise"] + min(25, power) * options["volume"]
+            score = min(gain, 30) * options.get("rise", 2) + min(
+                25, power
+            ) * options.get("volume", 1)
             if score > 1 and gain + power > 3:
                 label = (
                     ("Всплеск +%d дБ" % round(gain))
@@ -214,7 +227,7 @@ def analyze(path, start, end, options, lines):
                     else ("Громче фона на %d дБ" % round(power))
                 )
                 candidates.append((score, start + (i + 0.5) / 4, label))
-    if not phrases:
+    if not strict:
         import perception
 
         candidates.extend(
@@ -222,23 +235,15 @@ def analyze(path, start, end, options, lines):
         )
     lines = sorted([row for row in lines if row[1] > start and row[0] < end])
     if phrases:
-        for i, (s, e, t) in enumerate(lines):
-            fragment = (
-                " ".join(r[2] for r in lines[i : i + 10] if r[0] - s < 9)
-                .casefold()
-                .replace("ё", "е")
-            )
-            for phrase in phrases:
-                at = fragment.find(phrase)
-                if 0 <= at < len(t):
-                    candidates.append((1000, s, "Фраза «" + phrase[:40] + "»"))
-                    break
-        candidates = [x for x in candidates if x[0] >= 1000]
-    elif lines:
-        for s, e, t in lines:
-            if ("!" in t or "?" in t) and options["speech"]:
+        for i, at, phrase in intelligence.occurrences(lines, text):
+            candidates.append((5000, at, "Фраза «" + phrase[:40] + "»"))
+    if not strict:
+        for s, e, t, *_ in lines:
+            if (
+                "!" in t or "?" in t or intelligence.REACTION.search(t)
+            ) and options.get("speech"):
                 candidates.append((options["speech"] * 15, s, t[:42]))
-    if not phrases and options.get("chat") and options.get("chatWeight", 1) > 0:
+    if not strict and options.get("chat") and options.get("chatWeight", 1) > 0:
         from collections import Counter
 
         buckets = Counter(
@@ -307,6 +312,7 @@ def analyze(path, start, end, options, lines):
             continue
         if any(abs(s - r[0]) < options.get("gap", 0) for r in results):
             continue
+        options["_centers"][round(s, 3)] = center
         results.append([round(s, 3), round(e, 3), label])
         if len(results) >= count:
             break

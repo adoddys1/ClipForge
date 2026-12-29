@@ -219,6 +219,7 @@ class Capture:
         self.history = []
         self.lines = []
         self.pending = []
+        self.complete = []
         self.stop_event = threading.Event()
         self.chat = None
         self.process = None
@@ -363,6 +364,10 @@ class Capture:
                             self.chat.events[:] = [
                                 v for v in self.chat.events if v >= begin + dur
                             ]
+                        if options.get("whole"):
+                            self.complete.append((file, dur, options.copy()))
+                            if options.get("after"):
+                                continue
                         if self.options and self.options.get("after"):
                             self.pending.append((file, dur, options))
                             continue
@@ -376,6 +381,16 @@ class Capture:
                         )
                     continue
                 if finished:
+                    if self.complete:
+                        import broadcast
+
+                        self.status = "scanning"
+                        try:
+                            broadcast.conclude(self)
+                        except Exception:
+                            self.error = "assembly"
+                            if self.options.get("after"):
+                                self.pending = self.complete
                     if self.pending:
                         self.status = "scanning"
                     for file, dur, options in self.pending:

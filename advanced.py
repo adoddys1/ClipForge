@@ -5,7 +5,7 @@ import urllib.request
 from pathlib import Path
 import webview, engine, settings, production, finishing, perception, semantic
 
-import connections, banner
+import connections, banner, library6
 
 app = None
 
@@ -55,6 +55,12 @@ def powershell(cmd, env={}):
 
 def snapshot(data):
     files = {}
+    slot = data.pop("slot", "recovery")
+    if slot == "new":
+        slot = "draft-" + os.urandom(8).hex()
+    dst = library6.destination(slot)
+    if slot == "publishing" and any("token" in plan for plan in data.get("plans", [])):
+        raise ValueError("Credentials cannot be saved")
     for m in (
         data["items"]
         + data["queue"]
@@ -68,6 +74,8 @@ def snapshot(data):
     root = settings.ROOT / "drafts"
     root.mkdir(exist_ok=True, parents=True)
     for k, file in files.items():
+        if not re.fullmatch("[a-f0-9]{36}", k):
+            raise ValueError("Invalid media ID")
         if file.is_relative_to(app.cache):
             if not data.get("keep"):
                 return False
@@ -78,10 +86,15 @@ def snapshot(data):
                 tmp.replace(target)
             files[k] = target
     data["files"] = {
-        k: ("@builtin" if v == app.sources[app.rings] else str(v))
+        k: (
+            "@builtin"
+            if v == app.sources[app.rings]
+            else "@motion/" + v.stem
+            if v.parent == app.ROOT / "motion"
+            else str(v)
+        )
         for k, v in files.items()
     }
-    dst = root / "recovery.json"
     tmp = dst.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), "utf8")
     tmp.replace(dst)
@@ -94,7 +107,7 @@ $n=New-Object Windows.Forms.NotifyIcon; $n.Icon=[Drawing.SystemIcons]::Informati
 $n.ShowBalloonTip(3000,'ClipForge','Export finished',[Windows.Forms.ToolTipIcon]::Info); Start-Sleep 4; $n.Dispose()""")
 
 
-class Features:
+class Features(library6.Library):
     def login(self, service, client, secret, port):
         return connections.authorize(service, client, secret, port)
 
@@ -208,7 +221,7 @@ class Features:
             releases = json.load(res)
         for rel in releases:
             m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-beta)?", rel["tag_name"])
-            if not m or tuple(map(int, m.groups())) <= (0, 5, 0):
+            if not m or tuple(map(int, m.groups())) <= (0, 6, 0):
                 continue
             for a in rel["assets"]:
                 url = a["browser_download_url"]
@@ -233,21 +246,27 @@ class Features:
                     ):
                         raise ValueError("Update checksum mismatch")
                 part.replace(dest)
+                library6.write(folder / "ready.json", {"name": dest.name})
                 return str(dest)
-        return "0.5.0"
+        return "0.6.0"
 
     def snapshot(self, data):
         with lock:
             return snapshot(data)
 
-    def resume(self):
-        root = settings.ROOT / "drafts"
-        dst = root / "recovery.json"
+    def resume(self, slot="recovery"):
+        dst = library6.destination(slot)
         if not dst.is_file():
             return None
         data = json.loads(dst.read_text("utf8"))
         for key, s in data["files"].items():
-            p = app.sources[app.rings] if s == "@builtin" else Path(s)
+            p = (
+                app.sources[app.rings]
+                if s == "@builtin"
+                else app.sources[app.motions[s[8:]]]
+                if s.startswith("@motion/")
+                else Path(s)
+            )
             if (
                 not re.fullmatch("[a-f0-9]{36}", key)
                 or p.suffix.lower()
@@ -263,11 +282,11 @@ class Features:
         root = settings.ROOT / "drafts"
         with lock:
             dst = root / "recovery.json"
-            protected = (
-                set(json.loads(dst.read_text("utf8"))["files"].values())
-                if dst.is_file()
-                else set()
-            )
+            protected = set()
+            for doc in root.glob("*.json"):
+                protected.update(
+                    json.loads(doc.read_text("utf8")).get("files", {}).values()
+                )
             total = 0
             if root.is_dir():
                 for p in root.iterdir():
@@ -293,7 +312,8 @@ class Features:
 
     def health(self, id):
         data = {
-            "version": "0.5",
+            "version": "0.6",
+            **library6.diagnostics(),
             "FFmpeg": app.FF.is_file(),
             "Whisper": bool(engine.model_dir()),
             "Whisper device": engine.device_used,

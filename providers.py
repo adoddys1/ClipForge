@@ -50,7 +50,7 @@ def send(profile, key, path, data, mime="application/json"):
 
 
 def highlight(lines, profile, key, prompt):
-    text = "\n".join(f"{s:.2f}-{e:.2f} {t}" for s, e, t in lines)
+    text = "\n".join(f"{s:.2f}-{e:.2f} {t}" for s, e, t, *_ in lines)
     if len(text) > 35000:
         raise ValueError(
             "Select a shorter segment (35,000 transcript characters maximum)."
