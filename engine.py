@@ -22,25 +22,49 @@ def valid(folder):
     )
 
 
+device_mode = "auto"
+device_used = "—"
+small = False
+low_memory = False
+small_path = local / "ClipForge/models/whisper-small"
+
+
 def model_dir():
+    if small and valid(small_path):
+        return small_path
     return next((p for p in models if valid(p)), None)
 
 
 @lru_cache(maxsize=1)
-def _load(folder):
+def _load(folder, device="cpu"):
     os.environ["HF_HUB_OFFLINE"] = "1"
     from faster_whisper import WhisperModel
 
     return WhisperModel(
         str(folder),
-        device="cpu",
-        compute_type="int8",
+        device=device,
+        compute_type="int8_float16" if device == "cuda" else "int8",
         cpu_threads=min(6, os.cpu_count() or 2),
         local_files_only=True,
     )
 
 
 def transcribe(path, start, end, lang):
+    import acceleration
+
+    global device_used
+    if device_mode != "cpu" and acceleration.enable():
+        try:
+            result = _transcribe(path, start, end, lang, "cuda")
+            device_used = "NVIDIA CUDA"
+            return result
+        except (RuntimeError, OSError, MemoryError):
+            _load.cache_clear()
+    device_used = "CPU"
+    return _transcribe(path, start, end, lang, "cpu")
+
+
+def _transcribe(path, start, end, lang, device):
     folder = model_dir()
     if not folder:
         raise ValueError("Select a faster-whisper model in Subtitles.")
@@ -80,7 +104,7 @@ def transcribe(path, start, end, lang):
                 )
                 / 32768.0
             )
-        segments, _ = _load(folder).transcribe(
+        segments, _ = _load(folder, device).transcribe(
             pcm,
             language=lang or None,
             beam_size=1,
@@ -100,6 +124,8 @@ def transcribe(path, start, end, lang):
                             w.word.strip(),
                         ]
                     )
+        if low_memory:
+            _load.cache_clear()
         return words
 
 
@@ -148,7 +174,13 @@ def envelope(path, start, end):
 
 def analyze(path, start, end, options, lines):
     length = max(4, min(180, float(options["seconds"]), end - start))
-    count = max(1, min(30, int(options["limit"])))
+    count = max(
+        1,
+        min(
+            100000 if options["mode"] in ("parts", "count") else 250,
+            int(options["limit"]),
+        ),
+    )
     if options["mode"] == "count":
         length = (end - start) / count
     if options["mode"] in ("parts", "count"):
@@ -206,7 +238,7 @@ def analyze(path, start, end, options, lines):
         for s, e, t in lines:
             if ("!" in t or "?" in t) and options["speech"]:
                 candidates.append((options["speech"] * 15, s, t[:42]))
-    if not phrases and options.get("chat"):
+    if not phrases and options.get("chat") and options.get("chatWeight", 1) > 0:
         from collections import Counter
 
         buckets = Counter(
@@ -245,7 +277,24 @@ def analyze(path, start, end, options, lines):
         )
         return start + j / 4 if levels[j] < levels[idx] - 4 else t
 
-    for _, center, label in sorted(candidates, key=lambda x: -x[0]):
+    # Combine independent signals within a short event window. Do not count
+    # multiple peaks of the same kind as separate corroboration.
+    from collections import defaultdict
+
+    buckets = defaultdict(dict)
+    for score, t, label in candidates:
+        key = label.split(" ")[0]
+        if key in ("Всплеск", "Громче"):
+            key = "volume"
+        for j in range(int(t) - 2, int(t) + 3):
+            buckets[j][key] = max(buckets[j].get(key, 0), score)
+
+    def quality(row):
+        score, t, _ = row
+        others = sorted(buckets[int(t)].values(), reverse=True)[1:4]
+        return score + sum(others) * 0.55 + min(3, len(others)) * 12
+
+    for _, center, label in sorted(candidates, key=quality, reverse=True):
         s = max(start, min(center - length * options.get("before", 0.58), end - length))
         e = min(s + length, end)
         s = max(start, align(s, 0))

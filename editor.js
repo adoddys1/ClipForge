@@ -100,6 +100,9 @@ const defaults = {
     camera: false,
     wx: 0,
     wy: 0,
+    camX: 2,
+    camY: 2,
+    camWidth: 34,
     ww: 25,
     wh: 25,
     group: 5,
@@ -186,6 +189,7 @@ function analysisStep(n, total) {
 async function run(title, fn) {
     if (busy) return
     busy = title;
+    if (adv().awake !== false) api.protect_sleep(true)
     closeBox();
     video.pause();
     status(title);
@@ -206,6 +210,7 @@ async function run(title, fn) {
         error(e)
     } finally {
         busy = false;
+        api.protect_sleep(false)
         body.classList.remove('busy');
         clearInterval(t);
         progressTimer = setTimeout(() => $('progress').firstChild.style.width = '0', 700)
@@ -323,7 +328,9 @@ async function choose(k) {
     if (!rows.length) return
     let token = ++job;
     video.pause();
-    at = (k + rows.length) % rows.length
+    rememberStyle();
+    at = (k + rows.length) % rows.length;
+    switchStyle(current())
     let m = current()
     $('frame').hidden = false;
     $('empty').hidden = true;
@@ -393,8 +400,16 @@ function drawCamera() {
     if (!state.camera || video.readyState < 2) return
     let w = video.videoWidth / 100,
         h = video.videoHeight / 100
-    canvas.width = 360;
-    canvas.height = 360 * (h * state.wh) / (w * state.ww)
+    const aspect = h * state.wh / (w * state.ww),
+        parent = $('frame')
+    const width = Math.min(state.camWidth, parent.clientHeight * 100 / Math.max(1, parent.clientWidth * aspect))
+    Object.assign(canvas.style, {
+        width: width + '%',
+        left: (100 - width) * state.camX / 100 + '%',
+        top: Math.max(0, 100 - width * parent.clientWidth * aspect / Math.max(parent.clientHeight, 1)) * state.camY / 100 + '%'
+    })
+    canvas.width = Math.max(2, Math.min(360, Math.round(1440 / aspect)));
+    canvas.height = Math.max(2, Math.round(canvas.width * aspect))
     canvas.getContext('2d').drawImage(video, Math.min(state.wx, 100 - state.ww) * w, Math.min(state.wy, 100 - state.wh) * h, w * state.ww, h * state.wh, 0, 0, canvas.width, canvas.height)
 }
 
@@ -417,7 +432,17 @@ function paint(t = video.currentTime) {
         row = lines[k]
     if (!row || row[1] < t) k = -1
     let text = k < 0 ? '' : clean(row[2]);
-    if ($('cap').textContent !== text) $('cap').textContent = text
+    $('headline').hidden = !!state.titleDuration && t - m.lo > state.titleDuration
+    if (k >= 0 && text && state.words !== 'plain') {
+        let words = text.split(/\s+/),
+            j = Math.min(words.length - 1, Math.floor((t - row[0]) / (row[1] - row[0]) * words.length))
+        if (state.words === 'word') $('cap').textContent = words[j]
+        else {
+            $('cap').innerHTML = words.map((w, i) => j === i ? '<strong>' + esc(w) + '</strong>' : esc(w)).join(' ');
+            let b = $('cap').querySelector('strong');
+            if (b) b.style.color = state.accentWord
+        }
+    } else if ($('cap').textContent !== text || $('cap').childElementCount) $('cap').textContent = text
     if (view === 2 && $('words').dataset.active !== String(k)) {
         $('words').querySelector('.active')?.classList.remove('active');
         $('line' + k)?.classList.add('active');
@@ -458,8 +483,8 @@ video.onerror = () => {
     if (current()) status(T('Формат не поддержан. В меню проекта выберите конвертацию.', 'Unsupported format. Use Project → Convert.'))
 }
 
-function clean(s) {
-    return state.censor ? s.replace(/(^|[^\p{L}])(бля[дт]\p{L}*|хуй\p{L}*|пизд\p{L}*|еба\p{L}*|fuck\p{L}*|shit)(?=$|[^\p{L}])/giu, '$1***') : s
+function clean(s,censor=state.censor) {
+    return censor ? s.replace(/(^|[^\p{L}])(бля[дт]\p{L}*|хуй\p{L}*|пизд\p{L}*|еба\p{L}*|fuck\p{L}*|shit)(?=$|[^\p{L}])/giu, '$1***') : s
 }
 
 function size() {
@@ -484,11 +509,14 @@ function size() {
         width: vw + 'px',
         height: vh + 'px',
         left: (W - vw) * state.cx / 100 + 'px',
-        top: (H * B / 100 - vh) * state.cy / 100 + 'px',
+        top: ((H * B / 100 - vh) * state.cy / 100 + (state.flip ? H * (1 - B / 100) : 0)) + 'px',
         objectFit: 'contain'
     })
     Object.assign(bg.style, {
         height: 100 - B + '%',
+        top: state.flip ? '0' : 'auto',
+        bottom: state.flip ? 'auto' : '0',
+        filter: 'hue-rotate(' + (state.loopHue || 0) + 'deg)',
         objectFit: state.bgFit === 'stretch' ? 'fill' : state.bgFit
     })
     bg.hidden = !state.bg
@@ -505,9 +533,9 @@ function size() {
         color: state.color,
         webkitTextStroke: scalePx * state.stroke / 250 + 'px #101010'
     })
-    $('headline').textContent = state.title;
+    $('headline').textContent = current() ? optionsFor(current()).title : state.title;
     Object.assign($('headline').style, {
-        top: (B === 100 ? 75 : B) + '%',
+        top: (state.titleY || (B === 100 ? 75 : B)) + '%',
         fontSize: scalePx * .09 + 'px'
     })
     $('safe').hidden = !state.safe;
@@ -627,7 +655,7 @@ function blocks() {
         }, state.fit)
         b.crop = (state.fit === 'cover' ? range('zoom', T('Масштаб', 'Scale'), 100, 200) + range('cx', T('По горизонтали', 'Horizontal'), 0, 100) + range('cy', T('По вертикали', 'Vertical'), 0, 100) : '') + (prefs.features.face && config.face ? sw('faces', T('Центрировать лица', 'Center faces')) + button('face', T('Найти лицо', 'Detect face'), 'on') : '')
         b.layers = sw('subs', T('Субтитры', 'Captions')) + sw('bg', T('Залипалка', 'Loop video')) + sw('manual', T('Ручная обрезка', 'Manual trim')) + sw('safe', T('Безопасная зона', 'Safe guides'))
-        b.camera = sw('camera', T('Вебка из кадра', 'Camera overlay')) + (state.camera ? range('wx', 'X', 0, 95) + range('wy', 'Y', 0, 95) + range('ww', T('Ширина', 'Width'), 5, 100) + range('wh', T('Высота', 'Height'), 5, 100) : '')
+        b.camera = sw('camera', T('Вебка из кадра', 'Camera overlay')) + (state.camera ? range('wx', 'X', 0, 95) + range('wy', 'Y', 0, 95) + range('ww', T('Ширина', 'Width'), 5, 100) + range('wh', T('Высота', 'Height'), 5, 100) + range('camX', T('Позиция X', 'Output X'), 0, 100) + range('camY', T('Позиция Y', 'Output Y'), 0, 100) + range('camWidth', T('Размер вебки', 'Camera size'), 8, 100) : '')
         b.tools = button('presets', T('Мои пресеты', 'My presets'), 'on') + button('bounds', T('Границы клипа', 'Clip boundaries'))
     } else if (tab === 1) {
         b.sub = sw('subs', T('Показывать субтитры', 'Show captions')) + button('speech', T('Распознать речь', 'Transcribe'), 'on') + button('edit', T('Править текст', 'Edit transcript'))
@@ -641,6 +669,7 @@ function blocks() {
         }, state.bgFit) + range('split', T('Доля основного видео', 'Main video'), 30, 80)
         b.mask = sw('mask', T('Размыть область', 'Blur region')) + (state.mask ? range('bx', 'X', 0, 95) + range('by', 'Y', 0, 95) + range('bw', T('Ширина', 'Width'), 5, 100) + range('bh', T('Высота', 'Height'), 5, 100) : '')
     }
+    b.ext = button(['effects', 'captionsPlus', 'loops'][tab], [T('Кадр и эффекты', 'Framing and effects'), T('Караоке и заголовки', 'Karaoke and titles'), T('Галерея залипалок', 'Loop gallery')][tab], 'on')
     return b
 }
 let streams = new Map()
@@ -931,8 +960,10 @@ async function ingest(data) {
                 if (!(meta.duration > .1)) throw Error('duration')
                 let m = newItem(id, name, meta.duration);
                 m.proxy = meta.proxy
-                if (data.length === 1 && meta.proxy && confirm(T('Для просмотра создать временный MP4?', 'Create temporary MP4 for preview?'))) {
-                    m.id = await api.prepare(id, 0);
+                const preferred = adv().dub || 'auto'
+                const track = preferred === 'auto' ? -1 : meta.tracks.findIndex(t => t.toLowerCase().split(' ')[0] === preferred)
+                if (track > 0 || track === 0 && meta.proxy || data.length === 1 && meta.proxy && confirm(T('Для просмотра создать временный MP4?', 'Create temporary MP4 for preview?'))) {
+                    m.id = await api.prepare(id, Math.max(0, track));
                     m.proxy = false
                 }
                 rows.push(m)
@@ -955,6 +986,8 @@ async function audioBox() {
 }
 const types = () => ({
     peaks: T('Лучшие моменты', 'Highlights'),
+    clip: T('CLIP · описание сцены', 'CLIP · visual search'),
+    e5: T('E5 · смысл реплик', 'E5 · dialogue meaning'),
     movie: T('Кино · смена сцен', 'Film · scene changes'),
     parts: T('По длительности', 'By duration'),
     count: T('По числу частей', 'By part count')
@@ -977,9 +1010,9 @@ function findBox() {
             source: T('Весь файл', 'Entire file'),
             series: T('Все исходники', 'All sources')
         }, 'cut'))) +
-        duo(num('seconds', T('Длина, с', 'Length, s'), f.seconds || 30, 4, 180) + num('limit', T('Клипов на файл', 'Clips per file'), f.limit || 6, 1, 30)) +
-        '<div id="peakOpts">' + duo(num('before', T('До события, %', 'Before event, %'), f.before ?? 58, 0, 95) + num('gap', T('Интервал, с', 'Spacing, s'), f.gap || 0, 0, 3600)) +
-        field('keywords', T('Слова из субтитров через запятую', 'Caption keywords separated by commas')) +
+        duo(num('seconds', T('Длина, с', 'Length, s'), f.seconds || 30, 4, 180) + num('limit', T('Клипов на файл', 'Clips per file'), f.limit || 6, 1, 250)) +
+        searchExtras(f) + '<div id="peakOpts">' + duo(num('before', T('До события, %', 'Before event, %'), typeof f.before === "number" ? Math.round(f.before * 100) : 58, 0, 95) + num('gap', T('Интервал, с', 'Spacing, s'), f.gap || 0, 0, 3600)) +
+
         '<details><summary>' + T('Звук, чат и точность', 'Sounds, chat and accuracy') + '</summary>' +
         duo(num('rise', T('Всплески', 'Peaks'), f.rise ?? 2, 0, 10) + num('volumeW', T('Громкость', 'Volume'), f.volume ?? 1, 0, 10) + num('talk', T('Реплики', 'Speech'), f.speech ?? 2, 0, 10) + num('threshold', T('Порог AST, %', 'AST threshold, %'), (f.threshold ?? .12) * 100, 1, 99)) +
         (prefs.features.ast && config.ast ? duo(Object.entries(events()).map(([k, n]) => num(k, n, f[k] ?? 1, 0, 10)).join('')) + check('deep', T('Анализ всей записи', 'Full recording scan'), f.deep) : button('models', T('Подключить AST', 'Enable AST'))) +
@@ -1015,6 +1048,7 @@ async function detect() {
         sensitivity: number('sensitivity') / 100
     }
     for (let k in events()) f[k] = $(k) ? number(k) : 0
+    fetchOptions(f);
     prefs.search = f;
     save()
     let extra = {
@@ -1023,16 +1057,22 @@ async function detect() {
             keywords: val('keywords')
         },
         exclude = $('exclude').checked
-    if (f.mode !== 'peaks') extra.keywords = ''
+    if (!['peaks', 'clip', 'e5'].includes(f.mode)) extra.keywords = ''
     let scope = val('scope'),
         targets = scope === 'series' ? rows.filter(m => m.original) : [current()]
     await run(T('Анализирую', 'Analyzing'), async () => {
         let start = rows.length
+        let openings = f.intro && targets.length > 1 ? await api.intro(targets.map(m => m.id)) : []
         for (let j = 0; j < targets.length; j++) {
             let m = targets[j],
                 a = scope === 'cut' ? m.lo : 0,
                 b = scope === 'cut' ? m.hi : m.duration
             let avoid = exclude ? rows.filter(x => x.id === m.id && !x.original && x !== m).map(x => [x.lo, x.hi]) : []
+            avoid.push(...(openings[j] || []))
+            if (f.autoSpeech && !(cues[m.id] || []).some(l => l[0] < b && l[1] > a)) {
+                const lines = await api.speech_range(m.id, a, b, prefs.lang || '')
+                cues[m.id] = [...(cues[m.id] || []), ...lines].sort((a, b) => a[0] - b[0])
+            }
             let hits = await api.detect(m.id, a, b, {
                 ...f,
                 ...extra,
@@ -1089,46 +1129,20 @@ function broadcastBox() {
         '<p>' + T('Доступные трансляции Twitch, Kick, YouTube, VK, TikTok или HTTPS .m3u8. Записи останутся в папке экспорта.', 'Public Twitch, Kick, YouTube, VK, TikTok or HTTPS .m3u8. Recordings stay in your output folder.') + '</p>' +
         field('url', T('Ссылка на эфир', 'Stream URL'), '', 'url') +
         duo(num('interval', T('Размер части, с', 'Segment, s'), 60, 15, 300) + num('minutes', T('Лимит, мин', 'Limit, min'), 60, 1, 720)) +
-        '<details><summary>Twitch IRC · ' + T('чат', 'chat') + '</summary>' + field('login', 'Twitch login') + field('channel', 'Channel') + field('ircKey', 'OAuth · chat:read', '', 'password', 'autocomplete="off"') + '</details>' + check('autoStream', T('Искать моменты после каждой части', 'Scan each completed segment'), false) + button('record', T('Начать запись', 'Start recording'), 'prime')) + button('folder', T('Открыть папку', 'Open folder')), 'live')
-}
-async function record() {
-    let auto = $('autoStream').checked
-    let opts = auto ? {
-        mode: 'peaks',
-        rise: 2,
-        volume: 1,
-        speech: 1,
-        limit: 2,
-        seconds: 18,
-        laugh: prefs.features.ast && config.ast,
-        shout: prefs.features.ast && config.ast,
-        game: prefs.features.ast && config.ast
-    } : null
-    let irc = val('ircKey') ? {
-        login: val('login'),
-        channel: val('channel'),
-        token: val('ircKey')
-    } : null
-    if (irc && !auto) throw Error(T('Включите поиск моментов', 'Enable scanning'))
-    let [id, path] = await api.start_stream(val('url'), number('interval'), number('minutes'), opts, irc)
-    streams.set(id, {
-        path,
-        state: '…'
-    });
-    livePath = path
-    stream = true;
-    closeBox();
-    $('broadcast').classList.add('live');
-    pollStream(id)
+        monitorPanel() + '<details><summary>Twitch IRC · ' + T('чат', 'chat') + '</summary>' + field('login', 'Twitch login') + field('channel', T('Канал · авто из Twitch URL','Channel · auto from Twitch URL')) + field('ircKey', 'OAuth · chat:read', '', 'password', 'autocomplete="off"') + '</details>' + check('autoStream', T('Искать моменты после каждой части', 'Scan each completed segment'), false) + button('record', T('Начать запись', 'Start recording'), 'prime')) + button('folder', T('Открыть папку', 'Open folder')), 'live')
 }
 async function pollStream(id) {
     try {
         let result = await api.stream_status(id),
             start = rows.length
         streams.get(id).state = result.status + ' ' + result.chat
-        for (let [id, name, duration, hits] of result.clips) {
+        for (let [id, name, duration, hits, lines] of result.clips) {
+            if (lines?.length) cues[id] = lines
             rows.push(newItem(id, name, duration))
-            for (let [s, e, label] of hits) rows.push(newItem(id, name, duration, s, e, label, false))
+            for (let [s, e, label] of hits) {
+                rows.push(newItem(id, name, duration, s, e, label, false));
+                enqueueAuto(rows.at(-1), 'live')
+            }
         }
         if (rows.length > start) {
             if (!start) await choose(0);
@@ -1153,16 +1167,7 @@ async function pollStream(id) {
 }
 
 function exportOpts(m) {
-    return {
-        ...state,
-        id: m.id,
-        subs: state.subs ? (cues[m.id] || []).filter(l => inCut(l, m)).map(([s, e, t]) => [s, e, clean(t)]) : [],
-        start: m.lo,
-        end: m.hi,
-        camera: state.camera ? [state.wx, state.wy, state.ww, state.wh] : null,
-        bg: state.bg ? bgId : null,
-        blur: state.mask ? [state.bx, state.by, state.bw, state.bh] : null
-    }
+    return optionsFor(m)
 }
 
 function exportBox() {
@@ -1172,7 +1177,7 @@ function exportBox() {
             '720': '720p · 30 fps',
             '1080': '1080p · 30 fps'
         }, state.quality)) +
-        button('single', T('Сохранить текущий', 'Export current'), 'prime') +
+        duo(button('sample', T('Тест · 8 секунд', 'Test · 8 seconds'), 'on') + button('pub', T('Публикации', 'Publishing'), 'on')) + button('single', T('Сохранить текущий', 'Export current'), 'prime') +
         duo(button('favorites', T('Избранное', 'Favorites') + ' · ' + rows.filter(m => m.fav).length, 'on') + button('batch', T('Все клипы', 'All clips') + ' · ' + rows.filter(m => !m.original).length, 'on')) +
         button('share', T('Отправить · Telegram / YouTube / TikTok', 'Share · Telegram / YouTube / TikTok')) + button('addQueue', T('Добавить в очередь', 'Add to queue')) + button('srtOut', T('Только SRT', 'Export SRT'))))
     $('quality').onchange = () => {
@@ -1192,6 +1197,7 @@ async function flushQueue() {
         if (!folder) return
         paused = false;
         let n = queue.length
+        await checkpoint(true)
         while (queue.length && !paused) {
             let x = queue[0]
             if (x.faces && config.face) {
@@ -1208,9 +1214,16 @@ async function flushQueue() {
             }
             await api.export_part(folder[0], n - queue.length + 1, x)
             queue.shift();
+            await checkpoint(true);
             analysisStep(n - queue.length, n)
         }
         status(folder[1])
+        if (!queue.length) {
+            let done = afterQueue;
+            afterQueue = 'none'
+            if (done !== 'none' && (stream || sending || delivery.length || !confirm(T('Выполнить действие после очереди? ', 'Perform after-queue action? ') + done))) done = 'none'
+            await api.finish_queue(done, !!adv().notify)
+        }
     })
 }
 
@@ -1222,7 +1235,7 @@ function settingsBox(page = 'base') {
         providers: T('Провайдеры', 'Providers')
     }
     let html = '<div class="tabrow">' + Object.entries(tabs).map(([v, n]) => button('page-' + v, n, page === v ? 'on' : '')).join('') + '</div>'
-    if (page === 'base') html += section(duo(
+    if (page === 'base') html += section(button('system', T('Система и память', 'System and memory'), 'on') + duo(
             label(T('Язык интерфейса', 'Interface language'), select('locale', {
                 ru: 'Русский',
                 en: 'English'
@@ -1237,7 +1250,13 @@ function settingsBox(page = 'base') {
         duo(check('defManual', T('Ручная обрезка', 'Manual trim'), state.manual) + check('defSubs', T('Субтитры', 'Captions'), state.subs) + check('defBg', T('Залипалка', 'Loop video'), state.bg) + check('defLock', T('Закрепить панели', 'Lock panels'), prefs.locked)) +
         (config.portable ? button('install', T('Установить в профиль Windows', 'Install for current Windows user')) : '') +
         '<small>' + T('Запуск анализа только по вашей команде. Ненужные модели можно выключить.', 'Analysis starts on request. Optional models can be disabled.') + '</small>')
-    if (page === 'models') html += section(Object.entries({
+    if (page === 'models') html += section(duo(label(T('Whisper · устройство', 'Whisper · device'), select('device', {
+            auto: T('Авто · NVIDIA / CPU', 'Auto · NVIDIA / CPU'),
+            cpu: 'CPU'
+        }, adv().device || 'auto')) + check('lowRam', T('Экономить память', 'Low memory'), adv().low)) + Object.entries({
+            e5: 'E5 · ' + T('поиск реплик', 'dialogue'),
+            clip: 'CLIP · ' + T('поиск сцен', 'scenes'),
+            small: 'Whisper Small',
             speech: 'Whisper · ' + T('речь', 'speech') + ' ~1.6 GB',
             ast: 'AST · ' + T('звуки', 'sounds') + ' ~350 MB',
             face: 'YuNet · ' + T('лица', 'faces') + ' ~230 KB'
@@ -1286,7 +1305,11 @@ function collect() {
         }
     }
     if ($('useast')) {
-        for (let k of ['ast', 'speech', 'face']) prefs.features[k] = $('use' + k).checked
+        adv().device = val('device');
+        adv().low = $('lowRam').checked;
+        for (let k of ['ast', 'speech', 'face', 'e5', 'clip', 'small']) prefs.features[k] = $('use' + k).checked
+        if (prefs.features.small) prefs.features.speech = true
+        config.speech = prefs.features.small ? config.small : config.large
         if (!prefs.features.face) state.faces = false
     }
     lockBtn();
@@ -1316,7 +1339,7 @@ function applyStyle(style) {
     for (let k in defaults)
         if (typeof style[k] === typeof defaults[k]) state[k] = style[k]
     for (let k of Object.keys(defaults))
-        if (typeof defaults[k] === 'number') state[k] = clamp(state[k], 0, 100)
+        if (typeof defaults[k] === 'number' && !(k in extras)) state[k] = clamp(state[k], 0, 100)
     for (let k of ['ww', 'wh', 'bw', 'bh']) state[k] = clamp(state[k], 5, 100)
     state.split = clamp(state.split, 30, 80);
     state.zoom = clamp(Number(style.zoom) || 100, 100, 200)
@@ -1343,6 +1366,8 @@ async function loadProject() {
     if (!data) return
     if (!data.items?.length || !data.items.every(m => typeof m.name === 'string' && typeof m.reason === 'string' && m.hi > m.lo && m.lo >= 0 && m.duration >= m.hi)) throw Error('Invalid project')
     closeBox();
+    resetProject();
+    at = -1;
     rows = data.items;
     cues = data.cues;
     bgId = data.background || builtin;
@@ -1350,10 +1375,14 @@ async function loadProject() {
     filter = 0;
     favorites = false;
     applyStyle(data.options);
+    sharedStyle = {
+        ...state
+    };
     await choose(0)
 }
 
 function resetProject() {
+    sharedStyle = null;
     ++job;
     queue = [];
     bgId = builtin;
@@ -1365,6 +1394,7 @@ function resetProject() {
     sheets = {};
     chat = [];
     video.pause();
+    delete video.dataset.id;
     video.removeAttribute('src');
     video.load()
     $('frame').hidden = true;
@@ -1394,6 +1424,9 @@ function toggle(k) {
 }
 async function action(a) {
     if (busy && !['queue', 'pause', 'min', 'max', 'quit', 'close', 'volume', 'stop', 'broadcast'].includes(a)) return
+    if (a === 'schedule') return schedule()
+    if (/^(watch|forget)\d+$/.test(a)) return watchChange(+a.match(/\d+/)[0], a.startsWith('forget'))
+    if (Object.hasOwn(extraActions, a)) return extraActions[a]()
     switch (a) {
         case 'min':
         case 'max':
@@ -1411,12 +1444,13 @@ async function action(a) {
         case 'episodes':
             return ingest(await api.directory())
         case 'link':
-            return show(T('Запись по ссылке', 'Recording URL'), section(field('url', 'YouTube · Twitch · Kick · VK · TikTok', '', 'url') + button('fetch', T('Загрузить', 'Download'), 'prime')))
+            return show(T('Запись по ссылке', 'Recording URL'), section(field('url', 'YouTube · Twitch · Kick · VK · TikTok', '', 'url') + duo(num('linkFrom', T('С секунды', 'From second'), 0, 0, 500000) + num('linkTo', T('До секунды · 0 = всё', 'Until second · 0 = all'), 0, 0, 500000)) + button('fetch', T('Загрузить', 'Download'), 'prime')))
         case 'fetch': {
-            let url = val('url');
+            let url = val('url'),
+                limits = number('linkTo') ? [number('linkFrom'), number('linkTo')] : null;
             let result;
             await run(T('Загрузка', 'Downloading'), async () => {
-                result = await api.link(url)
+                result = await api.link(url, limits)
             });
             if (result) await ingest([result]);
             break
@@ -1425,6 +1459,7 @@ async function action(a) {
             return project()
         case 'saveProject':
             if (rows.length) {
+                rememberStyle();
                 let p = await api.save_project({
                     items: rows,
                     cues,
@@ -1522,7 +1557,8 @@ async function action(a) {
             status(T('Память освобождена', 'Model released'));
             break
         case 'model':
-            config.speech = !!await api.model(true);
+            config.large = config.speech = !!await api.model(true);
+            prefs.features.small = false;
             prefs.features.speech = config.speech;
             await save();
             settingsBox('models');
@@ -1571,7 +1607,7 @@ async function action(a) {
         case 'downloadModels': {
             collect();
             await save();
-            let names = ['speech', 'ast', 'face'].filter(k => prefs.features[k] && !config[k])
+            let names = ['speech', 'ast', 'face', 'clip', 'e5', 'small'].filter(k => prefs.features[k] && !config[k] && !(k === 'speech' && prefs.features.small))
             if (!names.length) {
                 $('notice').textContent = T('Все выбранные модели доступны', 'Selected models available');
                 break
@@ -1768,6 +1804,11 @@ document.addEventListener('click', async e => {
         if (!b) return
         let d = b.dataset
         if (d.stop) {
+            let c = channels().find(x => x.url === streams.get(d.stop)?.url)
+            if (c) {
+                c.enabled = false;
+                await save()
+            }
             await api.stop_stream(d.stop);
             closeBox();
             return
@@ -1783,6 +1824,7 @@ document.addEventListener('click', async e => {
         if ('fav' in d) {
             let m = rows[+d.fav];
             m.fav = !m.fav;
+            if (m.fav) enqueueAuto(m, 'fav');
             list()
         }
         if ('sw' in d) await toggle(d.sw)
@@ -1905,6 +1947,9 @@ async function init() {
     prefs.selected = clamp(+prefs.selected || 0, 0, prefs.profiles.length)
     prefs.features = {
         ast: config.ast,
+        clip: config.clip,
+        e5: config.e5,
+        small: false,
         speech: config.speech,
         face: config.face,
         ...(prefs.setup4 ? prefs.features : {})
@@ -1921,6 +1966,8 @@ async function init() {
     layoutNow();
     resetProject();
     status(T('Готово', 'Ready'))
+    initAutomation();
+    initExtensions();
     if (!prefs.setup4) settingsBox()
 }
 window.addEventListener('pywebviewready', () => init().catch(error), {

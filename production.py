@@ -8,6 +8,21 @@ import engine, perception
 FF = engine.ffmpeg
 VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".avi"}
 MODELS = {
+    "clip": (
+        "sentence-transformers/clip-ViT-B-32",
+        "clip",
+        ["config.json", "tokenizer.json", "model.safetensors"],
+    ),
+    "e5": (
+        "intfloat/multilingual-e5-small",
+        "e5",
+        ["config.json", "tokenizer.json", "model.safetensors"],
+    ),
+    "small": (
+        "Systran/faster-whisper-small",
+        "whisper-small",
+        ["config.json", "tokenizer.json", "vocabulary.txt", "model.bin"],
+    ),
     "speech": (
         "dropbox-dash/faster-whisper-large-v3-turbo",
         "whisper-large-v3-turbo",
@@ -27,6 +42,9 @@ MODELS = {
     "face": ("opencv/face_detection_yunet", "", [perception.FACE]),
 }
 REVISIONS = {
+    "clip": "327ab6726d33c0e22f920c83f2ff9e4bd38ca37f",
+    "e5": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "small": "536b0662742c02347bc0e980a01041f333bce120",
     "speech": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
     "ast": "f826b80d28226b62986cc218e5cec390b1096902",
     "face": "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310",
@@ -46,11 +64,12 @@ def install(names, progress):
                 dest = folder / f
                 if dest.exists():
                     continue
+                remote = ("0_CLIPModel/" if name == "clip" else "") + f
                 tmp = dest.with_suffix(dest.suffix + ".part")
                 try:
                     with (
                         urllib.request.urlopen(
-                            f"https://huggingface.co/{repo}/resolve/{REVISIONS[name]}/{f}",
+                            f"https://huggingface.co/{repo}/resolve/{REVISIONS[name]}/{remote}",
                             timeout=80,
                         ) as r,
                         tmp.open("wb") as w,
@@ -64,7 +83,7 @@ def install(names, progress):
                         raise ValueError("Incomplete download")
                     if f.endswith(".json"):
                         json.loads(tmp.read_text("utf8"))
-                    elif tmp.stat().st_size < 200000:
+                    elif tmp.stat().st_size < (1000 if f.endswith(".txt") else 200000):
                         raise ValueError("Incomplete weights")
                     tmp.replace(dest)
                 finally:
@@ -197,12 +216,38 @@ class Capture:
         self.local = local
         self.queue = []
         self.status = "connecting"
+        self.history = []
+        self.lines = []
+        self.pending = []
         self.stop_event = threading.Event()
         self.chat = None
         self.process = None
         self.error = ""
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def analyze(self, file, dur, options):
+        import discovery
+
+        self.lines = []
+        if not options:
+            return []
+        lines = (
+            discovery.captions(file, 0, dur, options.get("lang", ""))
+            if options.get("autoSpeech")
+            else []
+        )
+        self.lines = lines
+        hits = discovery.find(file, 0, dur, options, lines)
+        offset = int(file.stem.split("-")[-1]) * self.interval
+        result = []
+        for hit in sorted(hits):
+            now = offset + hit[0]
+            self.history = [v for v in self.history if v > now - 3600]
+            if len(self.history) < options.get("hour", 999):
+                self.history.append(now)
+                result.append(hit)
+        return result
 
     def poll(self):
         with self.lock:
@@ -313,22 +358,36 @@ class Capture:
                                 for v in self.chat.events
                                 if begin <= v < begin + dur
                             ]
-                            options.update(delay=-3, chatWeight=4)
+                            options.setdefault("delay", -3)
+                            options.setdefault("chatWeight", 4)
                             self.chat.events[:] = [
                                 v for v in self.chat.events if v >= begin + dur
                             ]
-                        hits = (
-                            engine.analyze(file, 0, dur, options, [])
-                            if self.options
-                            else []
-                        )
+                        if self.options and self.options.get("after"):
+                            self.pending.append((file, dur, options))
+                            continue
+                        hits = self.analyze(file, dur, options)
                     except Exception:
                         self.error = "scan"
                         hits = []
                     with self.lock:
-                        self.queue.append([self.add(file), file.name, dur, hits])
+                        self.queue.append(
+                            [self.add(file), file.name, dur, hits, self.lines]
+                        )
                     continue
                 if finished:
+                    if self.pending:
+                        self.status = "scanning"
+                    for file, dur, options in self.pending:
+                        try:
+                            hits = self.analyze(file, dur, options)
+                        except Exception:
+                            self.error = "scan"
+                            hits = []
+                        with self.lock:
+                            self.queue.append(
+                                [self.add(file), file.name, dur, hits, self.lines]
+                            )
                     break
                 if (
                     shutil.disk_usage(self.folder).free < 256 * 1024 * 1024

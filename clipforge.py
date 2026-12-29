@@ -1,6 +1,9 @@
 import os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error, urllib.parse
 from pathlib import Path
-import sharing, production, json, shutil
+
+os.environ["OPENBLAS_NUM_THREADS"] = "4"
+import finishing
+import discovery, semantic, advanced, sharing, production, json, shutil
 import webview, bottle, engine, perception, settings, providers, threading
 
 ROOT = Path(__file__).resolve().parent
@@ -19,6 +22,7 @@ def add(path):
 
 
 rings = add(ROOT / "rings.mp4")
+advanced.app = sys.modules[__name__]
 
 
 @app.get("/")
@@ -29,7 +33,13 @@ def home():
         (ROOT / "editor.html")
         .read_text("utf-8-sig")
         .replace("__STYLE__", (ROOT / "editor.css").read_text("utf8"))
-        .replace("__SCRIPT__", (ROOT / "editor.js").read_text("utf8"))
+        .replace(
+            "__SCRIPT__",
+            "\n".join(
+                (ROOT / f).read_text("utf8")
+                for f in ["editor.js", "automation.js", "extensions.js"]
+            ),
+        )
         .replace("__LOCALE__", lang)
         .replace("__RINGS__", rings)
     )
@@ -82,6 +92,8 @@ def ass(o, w, h, top):
         if o["font"] in ["Arial", "Segoe UI", "Verdana", "Impact"]
         else "Arial"
     )
+    if o.get("fontId") in sources:
+        font = finishing.font_name(sources[o["fontId"]])
     color = o["color"]
     if not re.fullmatch("#[a-fA-F0-9]{6}", color):
         raise ValueError("Invalid color")
@@ -103,28 +115,60 @@ Style: Title,Arial,{scale * 0.09},&H00FFFFFF,&HFFFFFF,&H00101010,&H78000000,-1,0
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
-    def event(start, end, style, y, text):
+    def event(start, end, style, y, text, trusted=False):
         s = (
             " ".join(text.split())
             .replace("\\", "／")
             .replace("{", "(")
             .replace("}", ")")
         )
+        if trusted:
+            s = text
         return f"Dialogue: 0,{timestamp(start)},{timestamp(end)},{style},,0,0,0,,{{\\pos({w // 2},{round(y)})}}{s}\n"
 
     if o["title"]:
         txt += event(
             0,
-            o["end"] - o["start"],
+            min(o["end"] - o["start"], float(o.get("titleDuration") or 999999)),
             "Title",
-            top if top < h else h * 0.75,
+            h * o["titleY"] / 100
+            if o.get("titleY")
+            else (top if top < h else h * 0.75),
             o["title"].upper(),
+        )
+    if o.get("promo") in sources and o.get("adLabel"):
+        at = float(o.get("adTime", 1))
+        txt += event(at, at + float(o.get("adLength", 3)), "Sub", h * 0.1, o["adLabel"])
+    if o.get("loopText") and o.get("bg"):
+        txt += event(
+            0,
+            o["end"] - o["start"],
+            "Sub",
+            (h - top) / 2 if o.get("flip") else (h + top) / 2,
+            o["loopText"],
         )
     for s, e, t in o["subs"]:
         lo = max(s, o["start"])
         hi = min(e, o["end"])
         if hi > lo:
-            txt += event(lo - o["start"], hi - o["start"], "Sub", h * o["y"] / 100, t)
+            t = (
+                " ".join(t.split())
+                .replace("\\", "／")
+                .replace("{", "(")
+                .replace("}", ")")
+            )
+            for a, b, word in finishing.karaoke(
+                t, s, e, o.get("words"), o.get("accentWord", "#dafa55")
+            ):
+                if a < hi and b > lo:
+                    txt += event(
+                        max(a, lo) - o["start"],
+                        min(b, hi) - o["start"],
+                        "Sub",
+                        h * o["y"] / 100,
+                        word,
+                        True,
+                    )
     return txt
 
 
@@ -134,6 +178,13 @@ def render(o, dest):
     w *= k
     h *= k
     top = round(h * o["split"] / 200) * 2 if o["bg"] else h
+
+    path = sources[o["id"]]
+    points = (
+        finishing.follow(path, o["start"], o["end"], w / top)
+        if o.get("tracking")
+        else []
+    )
 
     def resize(ht, fit, main=True):
         x, y = (
@@ -145,34 +196,58 @@ def render(o, dest):
             return f"scale={w}:{ht},setsar=1,fps=30,format=yuv420p"
         if fit == "cover":
             zoom = min(2, max(1, float(o.get("zoom", 100)) / 100)) if main else 1
+            if main and points:
+                x, y = (
+                    finishing.crop_expr(points, 1, x),
+                    finishing.crop_expr(points, 2, y),
+                )
             zw, zh = round(w * zoom / 2) * 2, round(ht * zoom / 2) * 2
             return f"scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{ht}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,fps=30,format=yuv420p"
+        if main and o.get("softBars"):
+            return f"split[blurred][center];[blurred]scale={w}:{ht}:force_original_aspect_ratio=increase,crop={w}:{ht},boxblur=18:3[back];[center]scale={w}:{ht}:force_original_aspect_ratio=decrease[front];[back][front]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,format=yuv420p"
         return f"scale={w}:{ht}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{ht}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
 
     length = o["end"] - o["start"]
     if length <= 0:
         raise ValueError("Check clip boundaries.")
     args = ["-ss", o["start"], "-t", length, "-i", sources[o["id"]]]
-    graph = "[0:v]" + resize(top, o["fit"])
+    bounds = finishing.detect_borders(path, o["start"]) if o.get("blackBars") else []
+    crop = (
+        "crop=" + ":".join(map(str, bounds)) + ","
+        if bounds and min(bounds[:2]) > 30
+        else ""
+    )
+    graph = "[0:v]" + crop + resize(top, o["fit"])
     if o["bg"]:
         args += ["-stream_loop", "-1", "-i", sources[o["bg"]]]
         graph += (
             "[hi];[1:v]"
             + resize(h - top, o.get("bgFit", "contain"), False)
-            + "[lo];[hi][lo]vstack=shortest=1"
+            + (f",hue=h={float(o.get('loopHue', 0))}" if o.get("loopHue") else "")
+            + (
+                "[lo];[lo][hi]vstack=shortest=1"
+                if o.get("flip")
+                else "[lo];[hi][lo]vstack=shortest=1"
+            )
         )
     if o.get("camera"):
         x, y, cw, ch = [max(0, min(100, float(v))) / 100 for v in o["camera"]]
         cw, ch = max(0.05, cw), max(0.05, ch)
         x, y = min(1 - cw, x), min(1 - ch, y)
-        graph += f"[bottom];[0:v]crop=iw*{cw}:ih*{ch}:iw*{x}:ih*{y},scale={int(w * 0.34 / 2) * 2}:-2,setsar=1,format=yuv420p[cam];[bottom][cam]overlay=12:12"
+        camWidth = int(w * finishing.limit(o.get("camWidth", 34), 8, 100) / 200) * 2
+        camX = finishing.limit(o.get("camX", 2), 0, 100) / 100
+        camY = finishing.limit(o.get("camY", 2), 0, 100) / 100
+        graph += f"[bottom];[0:v]crop=iw*{cw}:ih*{ch}:iw*{x}:ih*{y},scale={camWidth}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuv420p[cam];[bottom][cam]overlay=(W-w)*{camX}:(H-h)*{camY}"
     if o.get("blur"):
         bx, by, bw, bh = [max(0, min(100, float(v))) for v in o["blur"]]
         bw, bh = max(16, int(w * bw / 200) * 2), max(16, int(h * bh / 200) * 2)
         bx, by = min(w - bw, int(w * bx / 200) * 2), min(h - bh, int(h * by / 200) * 2)
         graph += f",split=2[base][patch];[patch]crop={bw}:{bh}:{bx}:{by},boxblur=4:3[soft];[base][soft]overlay={bx}:{by}"
-    graph += ",ass=clip.ass[out]"
+    graph, audio = finishing.graph_filters(graph, args, o, sources, w, h, top, length)
+    graph += ",ass=clip.ass:fontsdir=.[out]"
     with tempfile.TemporaryDirectory(dir=cache) as wd:
+        if o.get("fontId") in sources:
+            shutil.copyfile(sources[o["fontId"]], Path(wd) / "custom.ttf")
         (Path(wd) / "clip.ass").write_text(ass(o, w, h, top), encoding="utf8")
         ff(
             args
@@ -182,7 +257,7 @@ def render(o, dest):
                 "-map",
                 "[out]",
                 "-map",
-                "0:a:0?",
+                audio,
                 "-t",
                 length,
                 "-c:v",
@@ -221,7 +296,7 @@ def choose(name):
     return p
 
 
-def download(url):
+def download(url, limits=None):
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or not any(
         parsed.hostname == x or (parsed.hostname or "").endswith("." + x)
@@ -252,6 +327,13 @@ def download(url):
         "match_filter": lambda info, **kw: "live" if info.get("is_live") else None,
     }
     try:
+        if limits:
+            a, b = map(float, limits)
+            if not 0 <= a < b:
+                raise ValueError("Check timestamps")
+            from yt_dlp.utils import download_range_func
+
+            opts["download_ranges"] = download_range_func(None, [(a, b)])
         with yt_dlp.YoutubeDL(opts) as y:
             info = y.extract_info(url, download=True)
             p = Path(y.prepare_filename(info))
@@ -274,7 +356,25 @@ def stop_all():
         item.stop()
 
 
-class Api:
+class Api(advanced.Features):
+    def intro(self, ids):
+        return discovery.openings([sources[k] for k in ids])
+
+    def speech_range(self, id, a, b, lang):
+        return discovery.captions(sources[id], a, b, lang)
+
+    def is_live(self, url):
+        try:
+            if url.split("?")[0].lower().endswith(".m3u8"):
+                if not url.startswith("https://"):
+                    return False
+                with urllib.request.urlopen(url, timeout=10) as r:
+                    text = r.read(128000)
+                    return b"#EXTM3U" in text and b"#EXT-X-ENDLIST" not in text
+            return bool(production.resolve_live(url))
+        except Exception:
+            return False
+
     def install_models(self, names):
         def progress(i, j, n, done, total):
             fraction = (i + (j + (done / total if total else 0)) / n) / len(names)
@@ -356,11 +456,13 @@ class Api:
         if name in captures:
             captures[name].stop()
 
-    def share(self, opts, service, token, title, recipient, when):
+    def share(self, opts, service, token, title, recipient, when, options=None):
         with tempfile.TemporaryDirectory(dir=cache) as wd:
             target = Path(wd) / "clip.mp4"
             render(opts, target)
-            return sharing.upload(target, service, token, title, recipient, when)
+            return sharing.upload(
+                target, service, token, title, recipient, when, options
+            )
 
     def open_output(self):
         path = Path(
@@ -374,7 +476,7 @@ class Api:
     def install_app(self):
         if not getattr(sys, "frozen", False):
             raise ValueError("EXE only")
-        dest = settings.ROOT / "ClipForge-0.4.exe"
+        dest = settings.ROOT / "ClipForge-0.5.exe"
         dest.parent.mkdir(exist_ok=True, parents=True)
         if dest.resolve() != Path(sys.executable).resolve():
             shutil.copyfile(sys.executable, dest)
@@ -405,7 +507,19 @@ class Api:
                 cues=project["cues"],
                 options=project["options"],
             )
+            payload["files"] = {}
+            for style in [payload["options"]] + [
+                m.get("style") or {} for m in payload["items"]
+            ]:
+                for kind in ["promo", "logo", "fontId"]:
+                    key = style.get(kind)
+                    if key and key in sources:
+                        payload["files"][key] = str(sources[key])
             if project.get("background") and project["background"] != rings:
+                if sources[project["background"]].is_relative_to(cache):
+                    raise ValueError(
+                        "Use Studio+ > Save draft for generated backgrounds"
+                    )
                 payload["background"] = str(sources[project["background"]])
             for item in payload["items"]:
                 source = sources[item["id"]]
@@ -434,6 +548,28 @@ class Api:
             ):
                 raise ValueError("Missing background")
             data["background"] = add(p)
+        attachments = {}
+        for style in [data["options"]] + [m.get("style") or {} for m in data["items"]]:
+            for kind in ["promo", "logo", "fontId"]:
+                key = style.get(kind)
+                if not key:
+                    continue
+                allowed = (
+                    {".ttf", ".otf"}
+                    if kind == "fontId"
+                    else {".jpg", ".png", ".jpeg", ".gif"} | production.VIDEO
+                )
+                path = Path(data.get("files", {}).get(key, ""))
+                if (
+                    not path.is_absolute()
+                    or path.drive.startswith(chr(92))
+                    or path.suffix.lower() not in allowed
+                    or not path.is_file()
+                ):
+                    raise ValueError("Missing attachment")
+                if key not in attachments:
+                    attachments[key] = add(path)
+                style[kind] = attachments[key]
         mapping = {}
         for item in data["items"]:
             path = Path(item.pop("path"))
@@ -451,18 +587,24 @@ class Api:
         return data
 
     def config(self):
+        advanced.configure(settings.read())
         ast, face = perception.paths()
         return dict(
             prefs=settings.read(),
             portable=bool(getattr(sys, "frozen", False)),
             ast=bool(ast),
             face=bool(face),
+            large=any(engine.valid(p) for p in engine.models),
             speech=bool(engine.model_dir()),
+            small=engine.valid(engine.small_path),
+            e5=bool(semantic.path("e5")),
+            clip=bool(semantic.path("clip")),
         )
 
     def save_config(self, data):
         with prefs_lock:
             settings.save(data)
+            advanced.configure(data)
 
     def frame(self, id, start, end, sw, sh, ratio):
         return perception.focus(sources[id], start, end, sw, sh, ratio)
@@ -492,6 +634,9 @@ class Api:
         return p.name if p else ""
 
     def release(self):
+        semantic.release()
+        perception.weights.cache_clear()
+        perception.yunet.cache_clear()
         with engine.lock:
             engine._load.cache_clear()
 
@@ -504,9 +649,11 @@ class Api:
         options["progress"] = lambda n, total: window.evaluate_js(
             f"analysisStep({int(n)},{int(total)})"
         )
-        if options["mode"] == "movie":
-            return production.movie_scenes(sources[id], start, end, options)
-        return engine.analyze(sources[id], start, end, options, cues)
+        try:
+            return discovery.find(sources[id], start, end, options, cues)
+        finally:
+            if engine.low_memory:
+                semantic.release()
 
     def folder(self):
         base = settings.read().get("output")
@@ -539,8 +686,8 @@ class Api:
         if r:
             return [add(r[0]), Path(r[0]).name]
 
-    def link(self, url):
-        return download(url)
+    def link(self, url, limits=None):
+        return download(url, limits)
 
     def transcribe(self, id, s, e, lang, key, profile):
         if e - s > 421 or e <= s:
@@ -621,6 +768,13 @@ if __name__ == "__main__":
                 )
             if face:
                 perception.focus(ROOT / "rings.mp4", 0, 1, 960, 960, 0.6)
+            if semantic.path("e5"):
+                assert semantic.sentence("query: car").size == 384
+            if semantic.path("clip"):
+                assert semantic.vector("a red picture").size == 512
+                for _, frame in semantic.frames(ROOT / "rings.mp4", 0, 1, 1):
+                    assert semantic.model("clip").clip(frame).size == 512
+            semantic.release()
             test = engine.transcribe(sample_path, 0, 10, "ru")
             assert len(test) >= 8, test
             sample = dict(
@@ -650,7 +804,7 @@ if __name__ == "__main__":
     webview.settings["ALLOW_FILE_URLS"] = False
     maximized = threading.Event()
     window = webview.create_window(
-        "ClipForge 0.4",
+        "ClipForge 0.5",
         app,
         frameless=True,
         easy_drag=False,
@@ -660,6 +814,7 @@ if __name__ == "__main__":
         min_size=(920, 620),
         background_color="#101115",
     )
+    window.events.loaded += advanced.register_drop
     window.events.closed += stop_all
     window.events.maximized += maximized.set
     window.events.restored += maximized.clear

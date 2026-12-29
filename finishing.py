@@ -1,0 +1,232 @@
+"""Output filters and local framing tools shared by preview and export."""
+
+import re, struct, subprocess
+import numpy as np
+import perception, production
+
+
+def font_name(path):
+    with path.open("rb") as f:
+        f.seek(4)
+        count = struct.unpack(">H", f.read(2))[0]
+        f.seek(12)
+        for _ in range(min(count, 256)):
+            tag, _, offset, size = struct.unpack(">4sIII", f.read(16))
+            if tag != b"name":
+                continue
+            f.seek(offset)
+            data = f.read(min(size, 1024 * 1024))
+            _, n, pos = struct.unpack_from(">3H", data)
+            for i in range(n):
+                platform, _, _, name, length, at = struct.unpack_from(
+                    ">6H", data, 6 + 12 * i
+                )
+                if name == 1 and platform in (0, 3):
+                    value = data[pos + at : pos + at + length].decode("utf-16be")
+                    if re.fullmatch(r"[\w .-]{1,90}", value):
+                        return value
+    raise ValueError("Unsupported font name")
+
+
+def follow(path, start, end, ratio, cam=False):
+    _, model = perception.paths()
+    if not model:
+        raise ValueError("Install YuNet")
+    session = perception.yunet(model)
+    meta = production.inspect(path)
+    w, h = meta["width"], meta["height"]
+    scale = 640 / max(w, h)
+    w *= scale
+    h *= scale
+    length = min(end - start, 90 if cam else 240)
+    interval = max(0.4, length / 100)
+    args = perception.media(
+        path,
+        start,
+        length,
+        "-vf",
+        f"fps=1/{interval}:round=up,scale=640:640:force_original_aspect_ratio=decrease,pad=640:640:(ow-iw)/2:(oh-ih)/2,format=bgr24",
+        "-an",
+        "-f",
+        "rawvideo",
+    )
+    samples = np.frombuffer(
+        subprocess.check_output(args, creationflags=0x08000000), "u1"
+    ).reshape(-1, 640, 640, 3)
+    boxes = []
+    last = None
+    for j, im in enumerate(samples):
+        faces = perception.locate(im, session, True)
+        proposals = []
+        for strength, x, y in faces:
+            x, y = int(x), int(y)
+            r = max(5, int(strength * 0.21))
+            mouth = np.s_[max(0, y) : min(640, y + r), max(0, x - r) : min(640, x + r)]
+            delta = (
+                0
+                if last is None or im[mouth].size == 0
+                else float(np.mean(np.abs(im[mouth].astype("f") - last[mouth])))
+            )
+            proposals.append((strength * (1 + min(delta / 25, 1.8)), strength, x, y))
+        last = im
+        if not proposals:
+            continue
+        _, sz, x, y = max(proposals)
+        x -= (640 - w) / 2
+        y -= (640 - h) / 2
+        boxes.append([j * interval, x, y, sz])
+    if not boxes:
+        return []
+    if cam:
+        _, x, y, sz = np.median(boxes, axis=0)
+        ww = min(w, sz * 2.6)
+        hh = min(h, sz * 2.15)
+        return [
+            round(100 * t)
+            for t in (
+                np.clip((x - 0.5 * ww) / w, 0, 1 - ww / w),
+                np.clip((y - 0.4 * hh) / h, 0, 1 - hh / h),
+                ww / w,
+                hh / h,
+            )
+        ]
+
+    def shift(v, size, area):
+        return (
+            0.5
+            if area >= size
+            else float(np.clip((v - area / 2) / (size - area), 0, 1))
+        )
+
+    path = []
+    for t, x, y, _ in boxes:
+        cx, cy = shift(x, w, h * ratio), shift(y, h, w / ratio)
+        if path:
+            cx = 0.6 * path[-1][1] + 0.4 * cx
+            cy = 0.6 * path[-1][2] + 0.4 * cy
+        path.append([round(t, 3), round(cx, 4), round(cy, 4)])
+    return path
+
+
+def crop_expr(points, axis, fallback):
+    if not points:
+        return str(fallback)
+
+    def val(i):
+        return min(1, max(0, float(points[i][axis])))
+
+    terms = [str(val(0))]
+    for j in range(1, min(100, len(points))):
+        t = float(points[j - 1][0])
+        dt = max(0.01, float(points[j][0]) - t)
+        terms.append(f"({val(j) - val(j - 1):.5f})*clip((t-{t})/{dt:.4f},0,1)")
+    return "'(" + "+".join(terms) + ")'"
+
+
+def detect_borders(path, start):
+    cp = subprocess.run(
+        [
+            str(production.FF),
+            "-nostdin",
+            "-hide_banner",
+            "-ss",
+            str(start),
+            "-i",
+            str(path),
+            "-an",
+            "-t",
+            "10",
+            "-vf",
+            "fps=3,cropdetect=limit=25:round=2",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        creationflags=0x08000000,
+    )
+    matches = re.findall(rb"crop=(\d+):(\d+):(\d+):(\d+)", cp.stderr)
+    return list(map(int, matches[-1])) if matches else []
+
+
+def limit(v, a, b):
+    return max(a, min(b, float(v)))
+
+
+def graph_filters(graph, args, o, sources, w, h, top, duration):
+    if o.get("hue"):
+        graph += f",hue=h={limit(o['hue'], -180, 180)}"
+    if o.get("angle"):
+        graph += f",rotate={limit(o['angle'], -8, 8)}*PI/180"
+    if o.get("grain"):
+        graph += f",noise=alls={int(limit(o['grain'], 0, 50))}:allf=t+u"
+    if o.get("shade"):
+        graph += ",vignette=PI/5"
+    if o.get("sharp"):
+        graph += ",unsharp=5:5:1:5:5:0"
+    if o.get("border"):
+        graph += (
+            f",drawbox=x=0:y=0:w=iw:h=ih:c=white:t={int(limit(o['border'], 1, 40))}"
+        )
+    if o.get("dust"):
+        for j in range(16):
+            graph += f",drawtext=text='•':fontcolor=white@0.52:fontsize={10 + j % 10}:x={w * ((j * 0.618) % 1)}:y='mod({j * 91}+t*{45 + j * 4},h)'"
+    if o.get("bar"):
+        graph += f"[vbar];color=c=0xdafa55:s={w}x8:r=30:d={duration}[bar];[vbar][bar]overlay=x='-W+W*t/{duration}':y=H-8"
+    audio = "0:a:0?"
+    mixes = []
+
+    def media(ident):
+        index = args.count("-i")
+        args.extend(["-stream_loop", "-1", "-i", sources[ident]])
+        return index
+
+    if o.get("logo") in sources and o.get("bg"):
+        idx = media(o["logo"])
+        graph += f"[beforelogo];[{idx}:v]scale={w // 8}:-2[logo];[beforelogo][logo]overlay=(W-w)/2:{(h - top) // 2 if o.get('flip') else (h + top) // 2}-h/2"
+    if o.get("promo") in sources:
+        idx = media(o["promo"])
+        start = limit(o.get("adTime", 1), 0, duration)
+        length = limit(o.get("adLength", 3), 0.1, 120)
+        graph += f"[orig];[{idx}:v]scale={w // 2}:-2,trim=duration={length},setpts=PTS-STARTPTS+{start}/TB[ad];[orig][ad]overlay=(W-w)/2:(H-h)/2:enable='between(t,{start},{start + length})':eof_action=pass"
+        if o.get("adSound") and production.inspect(sources[o["promo"]])["tracks"]:
+            graph += f"[vad];[{idx}:a]atrim=duration={length},asetpts=PTS-STARTPTS,adelay={int(start * 1000)}:all=1[adtrack];[vad]null"
+            mixes.append("[adtrack]")
+    if o.get("hits") and o.get("bg"):
+        graph += f"[vloop];aevalsrc='if(lt(mod(t,0.5),0.042),0.12*exp(-95*mod(t,0.5))*sin(2*PI*440*t),0)':s=44100:d={duration}[clicks];[vloop]null"
+        mixes.append("[clicks]")
+    if mixes:
+        if production.inspect(sources[o["id"]])["tracks"]:
+            mixes.insert(0, "[0:a:0]")
+        graph += (
+            "[va];"
+            + "".join(mixes)
+            + f"amix=inputs={len(mixes)}:duration=longest:normalize=0,alimiter=limit=0.95[aout];[va]null"
+        )
+        audio = "[aout]"
+    return graph, audio
+
+
+def karaoke(text, start, end, mode, color):
+    tokens = text.split()
+    if not tokens:
+        return []
+    if not re.fullmatch(r"#[a-fA-F0-9]{6}", color):
+        color = "#dafa55"
+    color = color[5:7] + color[3:5] + color[1:3]
+    times = [start + (end - start) * k / len(tokens) for k in range(len(tokens) + 1)]
+    if mode == "word":
+        return [(times[k], times[k + 1], word) for k, word in enumerate(tokens)]
+    if mode == "karaoke":
+        return [
+            (
+                times[k],
+                times[k + 1],
+                " ".join(
+                    ("{\\1c&H" + color + "&}" + v + "{\\r}") if k == j else v
+                    for j, v in enumerate(tokens)
+                ),
+            )
+            for k in range(len(tokens))
+        ]
+    return [(start, end, text)]

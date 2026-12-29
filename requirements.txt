@@ -3,6 +3,7 @@ pythonnet==3.2.1
 bottle>=0.13.4,<1
 imageio-ffmpeg>=0.6,<1
 faster-whisper==1.2.1
+tokenizers>=0.15,<1
 ctranslate2>=4.6,<5
 onnxruntime>=1.20,<2
 numpy>=2.2,<3

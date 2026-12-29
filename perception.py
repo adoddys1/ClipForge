@@ -256,7 +256,7 @@ def yunet(model):
     return ort.InferenceSession(str(model), opt, providers=["CPUExecutionProvider"])
 
 
-def locate(frame, session):
+def locate(frame, session, all_boxes=False):
     inp = np.ascontiguousarray(frame.transpose(2, 0, 1)[None], dtype="f")
     output = session.run(None, {"input": inp})
     boxes = []
@@ -274,6 +274,8 @@ def locate(frame, session):
                     float((dy + y) * stride),
                 )
             )
+    if all_boxes:
+        return boxes
     return max(boxes) if boxes else None
 
 

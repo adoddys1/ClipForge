@@ -21,7 +21,8 @@ def request(url, data, headers, method="POST"):
         ) from None
 
 
-def upload(file, service, token, title, recipient="", when=""):
+def upload(file, service, token, title, recipient="", when="", options=None):
+    options = options or {}
     token = token.strip()
     if not re.fullmatch(r"[a-zA-Z0-9._:~+/=-]+", token):
         raise ValueError("Invalid token")
@@ -37,12 +38,13 @@ def upload(file, service, token, title, recipient="", when=""):
             parts.append(
                 f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
             )
+        kind = "document" if options.get("document") else "video"
         parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="video"; filename="clip.mp4"\r\nContent-Type: video/mp4\r\n\r\n'.encode()
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{kind}"; filename="clip.mp4"\r\nContent-Type: video/mp4\r\n\r\n'.encode()
         )
         parts.extend([file.read_bytes(), f"\r\n--{boundary}--\r\n".encode()])
         _, body = request(
-            f"https://api.telegram.org/bot{token}/sendVideo",
+            f"https://api.telegram.org/bot{token}/send{kind.capitalize()}",
             b"".join(parts),
             {"Content-Type": "multipart/form-data; boundary=" + boundary},
         )
@@ -51,7 +53,10 @@ def upload(file, service, token, title, recipient="", when=""):
         return "Telegram ✓"
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     if service == "youtube":
-        status = {"privacyStatus": "private"}
+        privacy = options.get("privacy", "private")
+        if privacy not in ("private", "public", "unlisted"):
+            raise ValueError("Invalid privacy")
+        status = {"privacyStatus": "private" if when else privacy}
         if when:
             date = datetime.fromisoformat(when.replace("Z", "+00:00"))
             if not date.tzinfo or date <= datetime.now(timezone.utc):
@@ -63,7 +68,18 @@ def upload(file, service, token, title, recipient="", when=""):
         result, _ = request(
             "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
             json.dumps(
-                {"snippet": {"title": title[:100] or "ClipForge"}, "status": status}
+                {
+                    "snippet": {
+                        "title": title[:100] or "ClipForge",
+                        "description": options.get("description", "")[:4800],
+                        "tags": [
+                            t.strip()
+                            for t in options.get("tags", "").split(",")
+                            if t.strip()
+                        ],
+                    },
+                    "status": status,
+                }
             ).encode(),
             headers,
         )
@@ -93,8 +109,33 @@ def upload(file, service, token, title, recipient="", when=""):
                 "total_chunk_count": count,
             }
         }
+        method = "inbox/video"
+        if options.get("direct"):
+            import connections
+
+            user = connections.check("tiktok", token)
+            privacy = options.get("privacy")
+            if (
+                user.get("creator_username") != options.get("creator")
+                or privacy not in user["privacy_level_options"]
+            ):
+                raise ValueError("Confirm the TikTok account and privacy first")
+            if options.get("branded") and privacy == "SELF_ONLY":
+                raise ValueError("Select appropriate branded content privacy")
+            meta = dict(
+                title=title[:2000],
+                privacy_level=privacy,
+                brand_content_toggle=bool(options.get("branded")),
+                brand_organic_toggle=bool(options.get("own")),
+            )
+            for k in ("comment", "duet", "stitch"):
+                meta["disable_" + k] = bool(
+                    user.get(k + "_disabled")
+                ) or not options.get(k)
+            payload["post_info"] = meta
+            method = "video"
         _, body = request(
-            "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
+            f"https://open.tiktokapis.com/v2/post/publish/{method}/init/",
             json.dumps(payload).encode(),
             headers,
         )
