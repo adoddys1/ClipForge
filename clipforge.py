@@ -1,0 +1,455 @@
+import os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error, urllib.parse
+from pathlib import Path
+import webview, bottle, engine, perception, settings, providers, threading
+
+ROOT = Path(__file__).resolve().parent
+FF = ROOT / "ffmpeg.exe"
+app = bottle.Bottle()
+sources = {}
+batches = {}
+tmp = tempfile.TemporaryDirectory(prefix="ClipForge-", ignore_cleanup_errors=True)
+cache = Path(tmp.name)
+
+
+def add(path):
+    ident = secrets.token_hex(18)
+    sources[ident] = Path(path)
+    return ident
+
+
+rings = add(ROOT / "rings.mp4")
+
+
+@app.get("/")
+def home():
+    bottle.response.set_header("Cache-Control", "no-store")
+    lang = "en" if settings.read().get("locale") == "en" else "ru"
+    return (
+        (ROOT / ("editor-" + lang + ".html"))
+        .read_text("utf-8-sig")
+        .replace("__RINGS__", rings)
+    )
+
+
+@app.get("/media/<id>")
+def media(id):
+    if id not in sources:
+        bottle.abort(404)
+    p = sources[id]
+    return bottle.static_file(
+        p.name,
+        root=str(p.parent),
+        headers={
+            "Cache-Control": "no-store",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
+
+
+def ff(args, folder=cache):
+    cp = subprocess.run(
+        [
+            str(FF),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            *map(str, args),
+        ],
+        cwd=folder,
+        creationflags=0x08000000,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if cp.returncode:
+        raise ValueError("FFmpeg: " + cp.stderr.decode("utf8", "replace")[:480])
+    return cp.stdout
+
+
+def timestamp(t):
+    cs = round(t * 100)
+    return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
+
+
+def ass(o, w, h, top):
+    font = (
+        o["font"]
+        if o["font"] in ["Arial", "Segoe UI", "Verdana", "Impact"]
+        else "Arial"
+    )
+    color = o["color"]
+    if not re.fullmatch("#[a-fA-F0-9]{6}", color):
+        raise ValueError("Invalid color")
+    color = "&H00" + color[5:7] + color[3:5] + color[1:3]
+    scale = min(w, h)
+    fs = round(scale * o["size"] / 100)
+    outline = round(scale * o["stroke"] / 500, 1)
+    txt = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {w}
+PlayResY: {h}
+ScaledBorderAndShadow: yes
+WrapStyle: 0
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,{font},{fs * 1.12},{color},&HFFFFFF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,{outline},1,5,40,40,0,1
+Style: Title,Arial,{scale * 0.09},&H00FFFFFF,&HFFFFFF,&H00101010,&H78000000,-1,0,0,0,100,100,0,0,1,{scale * 0.008},1,5,40,40,0,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+    def event(start, end, style, y, text):
+        s = (
+            " ".join(text.split())
+            .replace("\\", "／")
+            .replace("{", "(")
+            .replace("}", ")")
+        )
+        return f"Dialogue: 0,{timestamp(start)},{timestamp(end)},{style},,0,0,0,,{{\\pos({w // 2},{round(y)})}}{s}\n"
+
+    if o["title"]:
+        txt += event(
+            0,
+            o["end"] - o["start"],
+            "Title",
+            top if top < h else h * 0.75,
+            o["title"].upper(),
+        )
+    for s, e, t in o["subs"]:
+        lo = max(s, o["start"])
+        hi = min(e, o["end"])
+        if hi > lo:
+            txt += event(lo - o["start"], hi - o["start"], "Sub", h * o["y"] / 100, t)
+    return txt
+
+
+def render(o, dest):
+    w, h = {"v": (9, 16), "h": (16, 9), "q": (9, 9)}[o["shape"]]
+    k = 80 if o["quality"] == "720" else 120
+    w *= k
+    h *= k
+    top = round(h * o["split"] / 200) * 2 if o["bg"] else h
+
+    def resize(ht, fit, main=True):
+        x, y = (
+            (float(o.get("cx", 50)) / 100, float(o.get("cy", 50)) / 100)
+            if main
+            else (0.5, 0.5)
+        )
+        if fit == "cover":
+            return f"scale={w}:{ht}:force_original_aspect_ratio=increase,crop={w}:{ht}:(iw-ow)*{x}:(ih-oh)*{y},setsar=1,fps=30,format=yuv420p"
+        return f"scale={w}:{ht}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{ht}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
+
+    length = o["end"] - o["start"]
+    if length <= 0:
+        raise ValueError("Check clip boundaries.")
+    args = ["-ss", o["start"], "-t", length, "-i", sources[o["id"]]]
+    graph = "[0:v]" + resize(top, o["fit"])
+    if o["bg"]:
+        args += ["-stream_loop", "-1", "-i", sources[o["bg"]]]
+        graph += (
+            "[hi];[1:v]"
+            + resize(h - top, "cover", False)
+            + "[lo];[hi][lo]vstack=shortest=1"
+        )
+    graph += ",ass=clip.ass[out]"
+    with tempfile.TemporaryDirectory(dir=cache) as wd:
+        (Path(wd) / "clip.ass").write_text(ass(o, w, h, top), encoding="utf8")
+        ff(
+            args
+            + [
+                "-filter_complex",
+                graph,
+                "-map",
+                "[out]",
+                "-map",
+                "0:a:0?",
+                "-t",
+                length,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "19",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-movflags",
+                "+faststart",
+                dest,
+            ],
+            wd,
+        )
+
+
+def choose(name):
+    result = window.create_file_dialog(
+        webview.FileDialog.SAVE,
+        save_filename=name,
+        file_types=(name.split(".")[-1].upper() + " (*." + name.split(".")[-1] + ")",),
+    )
+    if not result:
+        return
+    p = Path(result if isinstance(result, str) else result[0])
+    if p.suffix.lower() != Path(name).suffix:
+        raise ValueError("Expected file extension " + Path(name).suffix)
+    if p.resolve() in [x.resolve() for x in sources.values()]:
+        raise ValueError("Choose a different file name to preserve the original.")
+    return p
+
+
+def download(url):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not any(
+        parsed.hostname == x or (parsed.hostname or "").endswith("." + x)
+        for x in (
+            "youtube.com",
+            "youtu.be",
+            "tiktok.com",
+            "twitch.tv",
+            "kick.com",
+            "vk.com",
+            "vkvideo.ru",
+        )
+    ):
+        raise ValueError("Use an HTTPS link to YouTube, TikTok, Twitch, Kick or VK.")
+    import yt_dlp
+
+    folder = Path(tempfile.mkdtemp(dir=cache))
+    opts = {
+        "outtmpl": str(folder / "source.%(ext)s"),
+        "format": "best[ext=mp4][vcodec^=avc]/best[ext=mp4]/best",
+        "quiet": True,
+        "noplaylist": True,
+        "cachedir": False,
+        "retries": 1,
+        "socket_timeout": 20,
+        "no_warnings": True,
+        "ffmpeg_location": str(FF),
+        "match_filter": lambda info, **kw: "live" if info.get("is_live") else None,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url, download=True)
+            p = Path(y.prepare_filename(info))
+            if p.is_file():
+                return [add(p), info.get("title", "Video")]
+    except Exception:
+        pass
+    raise ValueError("Cannot fetch the recording. Try a local file instead.")
+
+
+prefs_lock = threading.Lock()
+
+
+class Api:
+    def config(self):
+        ast, face = perception.paths()
+        return dict(
+            prefs=settings.read(),
+            ast=bool(ast),
+            face=bool(face),
+            speech=bool(engine.model_dir()),
+        )
+
+    def save_config(self, data):
+        with prefs_lock:
+            settings.save(data)
+
+    def frame(self, id, start, end, sw, sh, ratio):
+        return perception.focus(sources[id], start, end, sw, sh, ratio)
+
+    def chrome(self, command):
+        if command == "close":
+            window.destroy()
+        elif command == "min":
+            window.minimize()
+        elif command == "max":
+            window.restore() if maximized.is_set() else window.maximize()
+
+    def resize_frame(self, w, h):
+        window.resize(max(920, min(int(w), 7680)), max(620, min(int(h), 4320)))
+
+    def model(self, pick=False):
+        if pick:
+            choice = window.create_file_dialog(webview.FileDialog.FOLDER)
+            if choice:
+                path = Path(choice[0])
+                if not engine.valid(path):
+                    raise ValueError(
+                        "Choose a faster-whisper folder with model.bin, tokenizer.json and config.json."
+                    )
+                engine.models.insert(0, path)
+        p = engine.model_dir()
+        return p.name if p else ""
+
+    def release(self):
+        with engine.lock:
+            engine._load.cache_clear()
+
+    def offline(self, id, start, end, lang):
+        if end - start > 421 or end <= start:
+            raise ValueError("Invalid range.")
+        return engine.transcribe(sources[id], start, end, lang)
+
+    def detect(self, id, start, end, options, cues):
+        options["progress"] = lambda n, total: window.evaluate_js(
+            f"analysisStep({int(n)},{int(total)})"
+        )
+        return engine.analyze(sources[id], start, end, options, cues)
+
+    def folder(self):
+        paths = window.create_file_dialog(webview.FileDialog.FOLDER)
+        if not paths:
+            return
+        target = Path(tempfile.mkdtemp(prefix="ClipForge-", dir=paths[0]))
+        name = secrets.token_hex(8)
+        batches[name] = target
+        return [name, str(target)]
+
+    def export_part(self, token, index, o):
+        target = batches[token] / ("Clip-%02d.mp4" % int(index))
+        stage = target.with_suffix(".partial.mp4")
+        try:
+            render(o, stage)
+            stage.rename(target)
+        finally:
+            stage.unlink(missing_ok=True)
+
+    def pick(self):
+        r = window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            file_types=("Video (*.mp4;*.webm;*.mov;*.m4v;*.mkv)",),
+        )
+        if r:
+            return [add(r[0]), Path(r[0]).name]
+
+    def link(self, url):
+        return download(url)
+
+    def transcribe(self, id, s, e, lang, key, profile):
+        if e - s > 421 or e <= s:
+            raise ValueError("Invalid audio duration.")
+        audio = ff(
+            [
+                "-ss",
+                s,
+                "-i",
+                sources[id],
+                "-t",
+                e - s,
+                "-vn",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-c:a",
+                "flac",
+                "-f",
+                "flac",
+                "pipe:1",
+            ]
+        )
+        return providers.recognize(audio, s, e, lang, profile, key)
+
+    def highlight(self, lines, key, prompt, profile):
+        return providers.highlight(lines, profile, key, prompt)
+
+    def export(self, o):
+        target = choose("ClipForge.mp4")
+        if not target:
+            return
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent, suffix=".mp4", delete=False
+        ) as t:
+            stage = Path(t.name)
+        try:
+            render(o, stage)
+            os.replace(stage, target)
+            return str(target)
+        finally:
+            stage.unlink(missing_ok=True)
+
+    def save_srt(self, text):
+        target = choose("ClipForge.srt")
+        if target:
+            target.write_text(text, encoding="utf-8-sig")
+            return str(target)
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        import traceback
+
+        try:
+            ast, face = perception.paths()
+            sample_path = Path(sys.argv[sys.argv.index("--self-test") + 1]).resolve()
+            if ast:
+                audio = ff(
+                    [
+                        "-i",
+                        sample_path,
+                        "-ar",
+                        "16000",
+                        "-ac",
+                        "1",
+                        "-f",
+                        "f32le",
+                        "pipe:1",
+                    ]
+                )
+                assert (
+                    perception.classify(perception.np.frombuffer(audio, "<f"), ast)[
+                        "Speech"
+                    ]
+                    > 0.15
+                )
+            if face:
+                perception.focus(ROOT / "rings.mp4", 0, 1, 960, 960, 0.6)
+            test = engine.transcribe(sample_path, 0, 10, "ru")
+            assert len(test) >= 8, test
+            sample = dict(
+                id=rings,
+                bg=rings,
+                quality="720",
+                shape="v",
+                split=55,
+                fit="cover",
+                start=0,
+                end=2,
+                title="",
+                subs=test,
+                size=6,
+                color="#ffdd00",
+                font="Arial",
+                stroke=4,
+                y=75,
+            )
+            render(sample, cache / "test.mp4")
+            assert (cache / "test.mp4").stat().st_size > 10000
+        except Exception:
+            with open("clipforge-selftest.log", "x", encoding="utf8") as log:
+                traceback.print_exc(file=log)
+            sys.exit(1)
+        sys.exit(0)
+    webview.settings["ALLOW_FILE_URLS"] = False
+    maximized = threading.Event()
+    window = webview.create_window(
+        "ClipForge 0.3",
+        app,
+        frameless=True,
+        easy_drag=False,
+        js_api=Api(),
+        width=1260,
+        height=825,
+        min_size=(920, 620),
+        background_color="#101115",
+    )
+    window.events.maximized += maximized.set
+    window.events.restored += maximized.clear
+    webview.start(gui="edgechromium", private_mode=True)

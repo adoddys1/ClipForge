@@ -1,0 +1,241 @@
+"""Local speech and clip search. Never load code from model folders."""
+
+import math, os, statistics, subprocess, threading, tempfile
+from pathlib import Path
+from array import array
+
+from functools import lru_cache
+
+ROOT = Path(__file__).resolve().parent
+ffmpeg = ROOT / "ffmpeg.exe"
+local = Path(os.environ["LOCALAPPDATA"])
+models = [
+    local / "ClipForge/models/whisper-large-v3-turbo",
+    local / "Klipper/models/whisper-large-v3-turbo",
+]
+lock = threading.Lock()
+
+
+def valid(folder):
+    return all(
+        (folder / f).is_file() for f in ("model.bin", "config.json", "tokenizer.json")
+    )
+
+
+def model_dir():
+    return next((p for p in models if valid(p)), None)
+
+
+@lru_cache(maxsize=1)
+def _load(folder):
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(
+        str(folder),
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=min(6, os.cpu_count() or 2),
+        local_files_only=True,
+    )
+
+
+def transcribe(path, start, end, lang):
+    folder = model_dir()
+    if not folder:
+        raise ValueError("Select a faster-whisper model in Subtitles.")
+    with lock, tempfile.TemporaryDirectory() as temp:
+        wav = Path(temp) / "audio.wav"
+        proc = subprocess.run(
+            [
+                str(ffmpeg),
+                "-v",
+                "error",
+                "-nostdin",
+                "-ss",
+                str(start),
+                "-i",
+                str(path),
+                "-t",
+                str(end - start),
+                "-map",
+                "0:a:0",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                str(wav),
+            ],
+            creationflags=0x08000000,
+            capture_output=True,
+        )
+        if proc.returncode:
+            raise ValueError("Unable to read the audio track.")
+        import wave, numpy as np
+
+        with wave.open(str(wav)) as f:
+            pcm = (
+                np.frombuffer(f.readframes(f.getnframes()), dtype=np.int16).astype(
+                    np.float32
+                )
+                / 32768.0
+            )
+        segments, _ = _load(folder).transcribe(
+            pcm,
+            language=lang or None,
+            beam_size=1,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 520},
+        )
+        words = []
+        for seg in segments:
+            for w in seg.words or []:
+                if w.word.strip() and w.end > w.start:
+                    words.append(
+                        [
+                            round(start + w.start, 3),
+                            round(min(end, start + w.end), 3),
+                            w.word.strip(),
+                        ]
+                    )
+        return words
+
+
+def envelope(path, start, end):
+    # FFmpeg decimates the audio before reading 250 ms frames. Constant memory for decoded samples.
+    cmd = [
+        str(ffmpeg),
+        "-v",
+        "error",
+        "-nostdin",
+        "-ss",
+        str(start),
+        "-i",
+        str(path),
+        "-t",
+        str(end - start),
+        "-vn",
+        "-map",
+        "0:a:0",
+        "-ac",
+        "1",
+        "-ar",
+        "4000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
+    levels = []
+    with subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000
+    ) as proc:
+        while block := proc.stdout.read(2000):
+            samples = array("h", block)
+            levels.append(
+                max(
+                    -78,
+                    10
+                    * math.log10(
+                        1 + sum(map(int.__mul__, samples, samples)) / len(samples)
+                    )
+                    - 90.31,
+                )
+            )
+    return levels
+
+
+def analyze(path, start, end, options, lines):
+    length = max(4, min(180, float(options["seconds"]), end - start))
+    count = max(1, min(30, int(options["limit"])))
+    if options["mode"] == "parts":
+        return [
+            [
+                round(start + i * length, 3),
+                round(min(end, start + (i + 1) * length), 3),
+                "Часть " + str(i + 1),
+            ]
+            for i in range(math.ceil((end - start) / length))
+            if end - start - i * length > 0.09
+        ][:count]
+    text = options.get("keywords", "").casefold().replace("ё", "е")
+    phrases = [s.strip() for s in text.split(",") if s.strip()]
+    candidates = []
+    levels = [] if phrases else envelope(path, start, end)
+    if levels and max(levels) > -58 and (options["rise"] or options["volume"]):
+        median = statistics.median(levels)
+        for i in range(len(levels)):
+            peak = levels[i]
+            if peak < median - 4 or peak < max(levels[max(0, i - 5) : i + 6]):
+                continue
+            base = levels[max(0, i - 24) : max(0, i - 2)]
+            gain = peak - (sum(base) / len(base) if base else median)
+            power = max(0, peak - median)
+            score = min(gain, 30) * options["rise"] + min(25, power) * options["volume"]
+            if score > 1 and gain + power > 3:
+                label = (
+                    ("Всплеск +%d дБ" % round(gain))
+                    if gain >= 3
+                    else ("Громче фона на %d дБ" % round(power))
+                )
+                candidates.append((score, start + (i + 0.5) / 4, label))
+    if not phrases:
+        import perception
+
+        candidates.extend(
+            perception.detect_events(path, start, end, options, candidates)
+        )
+    lines = sorted([row for row in lines if row[1] > start and row[0] < end])
+    if phrases:
+        for i, (s, e, t) in enumerate(lines):
+            fragment = (
+                " ".join(r[2] for r in lines[i : i + 10] if r[0] - s < 9)
+                .casefold()
+                .replace("ё", "е")
+            )
+            for phrase in phrases:
+                at = fragment.find(phrase)
+                if 0 <= at < len(t):
+                    candidates.append((1000, s, "Фраза «" + phrase[:40] + "»"))
+                    break
+        candidates = [x for x in candidates if x[0] >= 1000]
+    elif lines:
+        for s, e, t in lines:
+            if ("!" in t or "?" in t) and options["speech"]:
+                candidates.append((options["speech"] * 15, s, t[:42]))
+    if not levels and not lines:
+        raise ValueError("No audio. Split by duration or import SRT.")
+    results = []
+
+    def align(t, is_end):
+        points = [
+            (abs(t - row[is_end]), row[is_end])
+            for row in lines
+            if abs(t - row[is_end]) < min(1.7, length * 0.16)
+        ]
+        if points:
+            return min(points)[1]
+        idx = round((t - start) * 4)
+        if not levels or not 0 < idx < len(levels) - 1:
+            return t
+        offset = min(6, round(length * 0.4))
+        j = min(
+            range(max(0, idx - offset), min(len(levels), idx + offset + 1)),
+            key=lambda k: levels[k] + 2.5 * abs(k - idx),
+        )
+        return start + j / 4 if levels[j] < levels[idx] - 4 else t
+
+    for _, center, label in sorted(candidates, key=lambda x: -x[0]):
+        s = max(start, min(center - length * 0.58, end - length))
+        e = min(s + length, end)
+        s = max(start, align(s, 0))
+        e = min(end, align(e, 1))
+        if center < s and center >= start:
+            s = max(start, center - 0.1)
+        if not s <= center < e or any(min(e, r[1]) - max(s, r[0]) > 0 for r in results):
+            continue
+        results.append([round(s, 3), round(e, 3), label])
+        if len(results) >= count:
+            break
+    return results
