@@ -1,9 +1,10 @@
-## ClipForge 0.7.0 Beta
+## ClipForge 0.8.0 Beta
 
-- Save converted videos alongside a project or bundle all source media.
-- Relink missing media, recover previous drafts and protect damaged settings.
-- Verify and repair local models, including CLIP tokenizer downloads.
-- Improved stream reconnection, disk monitoring and update selection.
+- Find highlights using local audio contrast, dialogue, reactions and chat. Filter recurring dialogue and inspect supporting signals.
+- Score movie cuts within the selected range. Prefer top-ranked highlights under stream limits and stop stalled captures.
+- Check text and speech model selections before submitting a request. Discard invalid speech timestamps.
+- Reduce abrupt switches between faces and optionally trim speech gaps and timed filler words on export.
+- Create vertical templates, save reusable presets and refresh the optional style library.
+- Check your computer and apply suggested render settings. Set up OpenRouter or Gemini text profiles with your own key.
 
-Windows 10/11 x64. Keep the previous EXE and back up your projects before upgrading.
-For the 0.6 upgrade, download ClipForge-0.7.exe. No paid API is required for local editing.
+Windows 10/11 x64. Keep a project backup and review speech edits before sharing.

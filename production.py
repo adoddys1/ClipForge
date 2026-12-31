@@ -131,10 +131,10 @@ def movie_scenes(path, start, end, options):
         "error",
         "-ss",
         str(start),
-        "-i",
-        str(path),
         "-t",
         str(end - start),
+        "-i",
+        str(path),
         "-an",
         "-vf",
         f"fps=4,scale=256:-2,select='gt(scene,{threshold})',metadata=print:key=lavfi.scene_score:file=-",
@@ -154,13 +154,17 @@ def movie_scenes(path, start, end, options):
     ]
     duration = options["seconds"]
     selected = []
+    options["_centers"] = {}
     for score, at in sorted(cuts, reverse=True):
+        if not start <= at < end:
+            continue
         s = max(start, min(end - duration, at - duration * 0.38))
         e = min(s + duration, end)
         if any(
             min(e, b) > max(s, a) for a, b, *_ in selected + options.get("exclude", [])
         ):
             continue
+        options["_centers"][round(s, 3)] = at
         selected.append([round(s, 3), round(e, 3), f"scene · {round(score * 100)}%"])
         if len(selected) >= options["limit"]:
             break
@@ -243,14 +247,13 @@ class Capture:
         self.lines = lines
         hits = discovery.find(file, 0, dur, options, lines)
         offset = int(file.stem.split("-")[-1]) * self.interval
-        result = []
-        for hit in sorted(hits):
-            now = offset + hit[0]
-            self.history = [v for v in self.history if v > now - 3600]
-            if len(self.history) < options.get("hour", 999):
-                self.history.append(now)
-                result.append(hit)
-        return result
+        import intelligence
+        self.history = [v for v in self.history if v > offset - 3600]
+        ranked = [[a+offset,b+offset,*rest] for a,b,*rest in hits]
+        chosen = intelligence.hourly(ranked, max(1,int(options.get("hour",999))),
+                                     len(ranked), [(t,t) for t in self.history])
+        self.history.extend(row[0] for row in chosen)
+        return sorted([[a-offset,b-offset,*rest] for a,b,*rest in chosen])
 
     def poll(self):
         with self.lock:
@@ -281,8 +284,20 @@ class Capture:
             pass
 
     def supervise(self,p):
+        index, size, last_write = 0, -1, time.monotonic()
         while p.poll() is None:
             try:
+                while (self.folder / f"Live-{index+1:05}.mp4").exists():
+                    index += 1
+                    size = -1
+                current = self.folder / f"Live-{index:05}.mp4"
+                written = current.stat().st_size if current.exists() else 0
+                if written != size:
+                    size, last_write = written, time.monotonic()
+                elif time.monotonic() - last_write > max(90, self.interval + 30):
+                    self.error = "connection"
+                    self.note("capture stalled")
+                    self.stop()
                 if shutil.disk_usage(self.folder).free<512*1024**2:
                     self.error="space"
                     self.note("low disk space")

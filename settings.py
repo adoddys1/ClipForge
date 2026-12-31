@@ -45,8 +45,8 @@ def read():
         if not isinstance(data,dict):
             raise ValueError()
         cleaned=dict(data)
-        for k in ("advanced","features","defaults","layout4","profiles","presets","channels","studioPresets"):
-            if k in data and not isinstance(data[k],list if k in ("profiles","presets","channels") else dict):
+        for k in ("advanced","features","defaults","layout4","profiles","presets","channels","stylePack8","studioPresets"):
+            if k in data and not isinstance(data[k],list if k in ("profiles","presets","stylePack8","channels") else dict):
                 cleaned.pop(k)
         if cleaned==data:
             return data
@@ -74,6 +74,7 @@ def save(data):
             "output",
             "layout4",
             "presets",
+            "stylePack8",
             "defaults",
             "theme",
             "accent",

@@ -94,7 +94,12 @@ def move_models(folder):
 def diagnostics():
     from advanced import powershell
 
+    import ctypes
+    memory = (ctypes.c_ulonglong * 8)()
+    memory[0] = ctypes.sizeof(memory)
+    ram = round(memory[1]/2**30, 1) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)) else None
     result = dict(
+        ramGB=ram,
         windows=platform.platform(),
         processor=platform.processor(),
         threads=os.cpu_count(),

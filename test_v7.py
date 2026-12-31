@@ -48,7 +48,8 @@ class Version7(unittest.TestCase):
             settings.PREF.write_text(text)
             self.api.config()
         self.assertTrue(settings.PREF.with_suffix('.invalid').exists())
-        settings.save({'studioPresets':{'a':{}},'channels':[]})
+        settings.save({'studioPresets':{'a':{}},'channels':[],'stylePack8':[]})
+        self.assertEqual(settings.read()['stylePack8'],[])
         self.assertIn('a',settings.read()['studioPresets'])
 
     def test_backup(self):

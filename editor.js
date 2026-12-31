@@ -81,6 +81,8 @@ const defaults = {
     cx: 50,
     cy: 50,
     subs: true,
+    cleanGaps: false,
+    cleanFillers: false,
     bg: false,
     bgFit: 'contain',
     split: 62,
@@ -1271,6 +1273,8 @@ function settingsBox(page = 'base') {
                 openai: 'OpenAI compatible',
                 anthropic: 'Anthropic Messages'
             }, p.type)) +
+            duo(button('router8','OpenRouter Free') + button('gemini8','Google Gemini')) +
+            hint(T('Создаёт новый профиль для текста. Нужен ваш ключ. Для Gemini укажите доступную модель и проверьте тариф.', 'Creates a new text profile. Bring your own key. For Gemini enter an available model and check pricing.')) +
             field('providerName', T('Имя', 'Name'), p.name) + field('providerUrl', 'HTTPS URL', p.url) + duo(field('modelId', T('Модель текста', 'Text model'), p.model) + field('audioId', T('Модель речи', 'Speech model'), p.audio)) + field('secret', 'API key', sessionKeys[prefs.selected] || '', 'password', 'autocomplete="off"') +
             '<small>' + T('Ключ остаётся в памяти до выхода. Провайдер может взимать плату.', 'Session-only key. Provider charges may apply.') + '</small>' + duo(button('profileSave', T('Сохранить профиль', 'Save profile'), 'on') + button('profileRemove', T('Удалить', 'Delete'))))
     }
@@ -1346,8 +1350,66 @@ function applyStyle(style) {
     size()
 }
 
+function design8() {
+    show(T('Редактор шаблона','Template editor'), section(
+        '<canvas id="sample8" width="270" height="480" style="display:block;margin:auto;height:32vh;max-width:100%;border-radius:8px;touch-action:none;cursor:ns-resize"></canvas>' +
+        hint(T('Перетащите текст вверх или вниз. Это эскиз кадра.', 'Drag the text up or down. Layout preview only.')) +
+        duo(field('label8', T('Название','Name'), '') + field('color8', T('Цвет','Color'),state.color,'color')) +
+        duo(field('size8',T('Размер','Size'),state.size,'range','min="3" max="12"') +
+            field('split8',T('Высота видео','Video height'),state.split,'range','min="30" max="80"')) +
+        check('bg8', T('Второе видео','Second video'),state.bg) + button('apply8', T('Применить и сохранить','Apply and save'),'prime')))
+    const c = $('sample8'), ctx = c.getContext('2d')
+    let y = state.y
+    function paint() {
+        const h = $('bg8').checked ? 4.8*number('split8') : 480
+        function layer(el,top,height,fill) {
+            ctx.fillStyle = fill
+            ctx.fillRect(0,top,270,height)
+            if (el.readyState >= 2 && el.videoWidth) {
+                const scale = Math.min(270/el.videoWidth,height/el.videoHeight)
+                const w = el.videoWidth*scale, dh = el.videoHeight*scale
+                ctx.drawImage(el,(270-w)/2,top+(height-dh)/2,w,dh)
+            }
+        }
+        layer(video,0,h,'#252938')
+        if (h<480) layer(bg,h,480-h,'#465359')
+        ctx.font = 'bold '+number('size8')*3+'px Arial'
+        ctx.textAlign = 'center'
+        ctx.lineWidth = 4
+        ctx.strokeStyle = '#111'
+        ctx.fillStyle = val('color8')
+        const line = T('Ваши субтитры','Your captions')
+        ctx.strokeText(line,135,4.8*y,248)
+        ctx.fillText(line,135,4.8*y,248)
+    }
+    function drag(e) {
+        const r = c.getBoundingClientRect()
+        y = clamp(Math.round((e.clientY-r.top)*100/r.height),8,95)
+        paint()
+    }
+    c.onpointerdown = e => { c.setPointerCapture(e.pointerId); drag(e) }
+    c.onpointermove = e => { if (c.hasPointerCapture(e.pointerId)) drag(e) }
+    for (const id of ['color8','size8','split8','bg8']) $(id).oninput = paint
+    paint()
+    extraActions.apply8 = async () => {
+        if (!val('label8')) return $('label8').focus()
+        const style = {shape:'v',subs:true,fit:'contain',bgFit:'contain',bg:$('bg8').checked,split:number('split8'),size:number('size8'),color:val('color8'),y}
+        prefs.presets.push({name:val('label8'),style})
+        await save()
+        closeBox()
+        applyStyle(style)
+    }
+}
+
 function presets() {
     show(T('Пресеты', 'Presets'), section(button('portrait', T('Портрет · 9:16', 'Portrait · 9:16'), 'on') + button('film', T('Кино · 16:9', 'Film · 16:9'), 'on') + button('loop', T('С залипалкой', 'Loop layout'), 'on') +
+        duo(button('design8', T('Редактор шаблона','Template editor'),'on') + button('styles8', T('Обновить стили','Update styles'))) +
+        (prefs.stylePack8 || []).map((r,i)=>button('pack8_'+i,r.name)).join('') +
+        duo(button('pod8', T('Подкаст', 'Podcast')) + button('play8', T('Игра', 'Gaming')) + button('square8', T('Квадрат', 'Square'))) +
+        check('gaps8', T('Сократить паузы между репликами от 1,2 с', 'Shorten dialogue gaps over 1.2 s'), state.cleanGaps) +
+        check('fill8', T('Вырезать «эм», «ээ», «uh», «um»', 'Remove isolated filler words'), state.cleanFillers) +
+        hint(T('Только при рендере по расшифровке. В паузах может быть музыка. Проверьте результат.', 'Render only. Requires transcript. Gaps may contain music. Review the result.')) +
+        button('clean8', T('Применить очистку', 'Apply cleanup'), 'on') +
         prefs.presets.map((v, k) => '<div class="row"><button data-preset="' + k + '">' + esc(v.name) + '</button><button data-unpreset="' + k + '">×</button></div>').join('') + field('presetName', T('Название', 'Name')) + button('presetSave', T('Сохранить стиль', 'Save style'), 'prime')))
 }
 
@@ -1427,6 +1489,11 @@ async function action(a) {
     if (busy && !['pauseAnalysis6', 'queue', 'pause', 'min', 'max', 'quit', 'close', 'volume', 'stop', 'broadcast'].includes(a)) return
     if (a === 'schedule') return schedule()
     if (/^(watch|forget)\d+$/.test(a)) return watchChange(+a.match(/\d+/)[0], a.startsWith('forget'))
+    if (/^pack8_\d+$/.test(a)) {
+        const r = prefs.stylePack8[Number(a.slice(6))]
+        closeBox()
+        return applyStyle({shape:r.shape,color:r.color,size:r.size,stroke:r.stroke,y:r.y,subs:true})
+    }
     if (Object.hasOwn(extraActions, a)) return extraActions[a]()
     switch (a) {
         case 'min':
@@ -1578,6 +1645,20 @@ async function action(a) {
             await save();
             settingsBox(a.slice(5));
             break
+        case 'router8':
+        case 'gemini8': {
+            const router = a === 'router8'
+            prefs.selected = prefs.profiles.length
+            settingsBox('providers')
+            $('secret').value = ''
+            $('protocol').value = 'openai'
+            $('providerName').value = router ? 'OpenRouter Free' : 'Google Gemini'
+            $('providerUrl').value = router ? 'https://openrouter.ai/api/v1' : 'https://generativelanguage.googleapis.com/v1beta/openai'
+            $('modelId').value = router ? 'openrouter/free' : ''
+            $('audioId').value = ''
+            $(router ? 'secret' : 'modelId').focus()
+            return
+        }
         case 'profileSave':
             await profileSave();
             settingsBox('providers');
@@ -1787,7 +1868,33 @@ async function action(a) {
                 bg: a === 'loop'
             });
             break
+        case 'styles8': {
+            const pack = await api.style_pack()
+            if (!pack.length) { $('notice').textContent = T('Нет доступных стилей на GitHub','No style pack on GitHub yet'); return }
+            prefs.stylePack8 = pack
+            await save()
+            return presets()
+        }
+        case 'design8':
+            return design8()
+        case 'clean8':
+            state.cleanGaps = $('gaps8').checked
+            state.cleanFillers = $('fill8').checked
+            closeBox()
+            return
+        case 'pod8':
+        case 'play8':
+        case 'square8':
+            closeBox()
+            applyStyle({
+                pod8: {shape:'v', fit:'contain', subs:true, bg:false, color:'#ffffff', y:68, size:6, stroke:3},
+                play8: {shape:'v', fit:'contain', subs:true, bg:true, split:60, bgFit:'contain', color:'#daff57', y:50, size:7, stroke:5},
+                square8: {shape:'q', fit:'cover', subs:true, bg:false, color:'#ffe097', y:81, size:6, stroke:3}
+            }[a])
+            return
         case 'presetSave':
+            state.cleanGaps = $('gaps8').checked
+            state.cleanFillers = $('fill8').checked
             if (val('presetName')) {
                 prefs.presets.push({
                     name: val('presetName'),

@@ -126,6 +126,7 @@ def follow(path, start, end, ratio, cam=False, wide=None):
             else float(np.clip((v - area / 2) / (size - area), 0, 1))
         )
 
+    boxes = stabilize(boxes)
     path = []
     for t, x, y, _ in boxes:
         cx, cy = shift(x, w, h * ratio), shift(y, h, w / ratio)
@@ -134,6 +135,18 @@ def follow(path, start, end, ratio, cam=False, wide=None):
             cy = 0.6 * path[-1][2] + 0.4 * cy
         path.append([round(t, 3), round(cx, 4), round(cy, 4)])
     return path
+
+
+def stabilize(boxes):
+    """Suppress a single face switch only when both neighbours agree."""
+    result = boxes.copy()
+    for i in range(1,len(boxes)-1):
+        a,b,c = boxes[i-1:i+2]
+        if c[0]-a[0] > 3 or abs(c[1]-a[1])+abs(c[2]-a[2]) > max(18,a[3]*.6):
+            continue
+        if abs(b[1]-a[1])+abs(b[2]-a[2]) > max(45,a[3]):
+            result[i] = [b[0],(a[1]+c[1])/2,(a[2]+c[2])/2,b[3]]
+    return result
 
 
 def crop_expr(points, axis, fallback):
@@ -280,3 +293,81 @@ def karaoke(text, start, end, mode, color, timing=None):
             for k in range(len(tokens))
         ]
     return [(start, end, text)]
+
+
+def speech_edits(o):
+    """Cut only internal gaps or confidently timed hesitations. Keep source time for ASS."""
+    start, end = o["start"], o["end"]
+    lines = o.get("transcript8") or o["subs"]
+    if not lines:
+        raise ValueError("Speech cleanup requires a transcript / Нужна расшифровка")
+    words, fillers = [], set()
+    for a,b,text,*rest in sorted(lines, key=lambda x:x[0]):
+        if b <= start or a >= end:
+            continue
+        tokens = text.split()
+        ticks = rest[0] if rest else None
+        if not ticks or len(ticks)!=len(tokens) or not all(a<=x<y<=b for x,y in ticks):
+            ticks, tokens = [(a,b)], [text]
+        for (x,y),token in zip(ticks,tokens):
+            if y <= start or x >= end:
+                continue
+            words.append((x,y))
+            if o.get("cleanFillers") and re.fullmatch(r"(?:э{2,}|э+м+|м{3,}|u+h+|u+m+)[,.…?!]*",token,re.I):
+                fillers.add((x,y))
+    words.sort()
+    if not words:
+        return o, []
+    cuts = []
+    removed = set()
+    prev = start
+    for i,(x,y) in enumerate(words):
+        if i and o.get("cleanGaps") and x-prev>=1.2:
+            cuts.append((prev+.18,x-.18))
+        if (x,y) in fillers and x>=prev and y<=end and y-x>=.12 and (i+1==len(words) or y<=words[i+1][0]):
+            cuts.append((x,y))
+            removed.add((x,y))
+        prev = max(prev,y)
+    if not cuts or len(removed)==len(words):
+        return o,[]
+    if len(cuts)>60:
+        raise ValueError("Split into shorter clips for speech cleanup / Разделите на короткие клипы")
+    kept = []
+    pos = start
+    for a,b in cuts:
+        if a-pos>.04:
+            kept.append((pos-start,a-start))
+        pos = max(b,pos)
+    if end-pos>.04:
+        kept.append((pos-start,end-start))
+    if not kept:
+        return o,[]
+    subs = []
+    for a,b,text,*rest in o["subs"]:
+        ticks = rest[0] if rest else None
+        if ticks and len(ticks)==len(text.split()):
+            pairs = [(token,tick) for token,tick in zip(text.split(),ticks) if tuple(tick) not in removed]
+            if pairs:
+                subs.append([a,b," ".join(t for t,_ in pairs),[tick for _,tick in pairs]])
+        elif (a,b) not in removed:
+            subs.append([a,b,text])
+    return dict(o,subs=subs), kept
+
+
+def splice(graph, audio, ranges, sound):
+    """Trim rendered frames and audio at identical source timestamps before encoding."""
+    count = len(ranges)
+    graph += f";[out]split={count}" + "".join(f"[v8{i}]" for i in range(count))
+    if sound:
+        src = "[0:a:0]" if audio=="0:a:0?" else audio
+        graph += f";{src}aresample=48000,apad=whole_dur={ranges[-1][1]},asplit={count}" + "".join(f"[a8{i}]" for i in range(count))
+    pairs = ""
+    for i,(a,b) in enumerate(ranges):
+        graph += f";[v8{i}]trim=start={a}:end={b},setpts=PTS-STARTPTS[vc{i}]"
+        pairs += f"[vc{i}]"
+        if sound:
+            graph += f";[a8{i}]atrim=start={a}:end={b},asetpts=PTS-STARTPTS[ac{i}]"
+            pairs += f"[ac{i}]"
+    graph = graph.replace("[out]", "[precut8]")
+    graph += f";{pairs}concat=n={count}:v=1:a={int(sound)}[out]"
+    return (graph+"[speech8]", "[speech8]") if sound else (graph,audio)

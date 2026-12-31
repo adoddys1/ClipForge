@@ -216,13 +216,26 @@ def analyze(path, start, end, options, lines):
         median = statistics.median(levels)
         for i in range(len(levels)):
             peak = levels[i]
-            if peak < median - 4 or peak < max(levels[max(0, i - 5) : i + 6]):
+            if (options.get("smart") and peak < -58) or peak < max(levels[max(0, i - 5) : i + 6]):
+                continue
+            smart = options.get("smart")
+            if not smart and peak < median - 4:
                 continue
             base = levels[max(0, i - 24) : max(0, i - 2)]
-            gain = peak - (sum(base) / len(base) if base else median)
+            baseline = statistics.median(base) if smart and base else (sum(base) / len(base) if base else median)
+            gain = peak - baseline
+            if smart and i and i+1 < len(levels):
+                # Attenuate isolated 250 ms impulses while keeping corroborated events.
+                if max(levels[i-1], levels[i+1]) < peak - 16:
+                    gain = min(gain, 3)
+                    power_cap = 2
+                else:
+                    power_cap = 25
+            else:
+                power_cap = 25
             power = max(0, peak - median)
             score = min(gain, 30) * options.get("rise", 2) + min(
-                25, power
+                power_cap, power
             ) * options.get("volume", 1)
             if score > 1 and gain + power > 3:
                 label = (
@@ -290,19 +303,27 @@ def analyze(path, start, end, options, lines):
     # multiple peaks of the same kind as separate corroboration.
     from collections import defaultdict
 
+    def kind(label):
+        prefix = label.split(" ")[0]
+        if prefix in ("Всплеск", "Громче"):
+            return "volume"
+        if prefix in ("laugh", "shout", "game", "hit", "shot", "chat", "Фраза"):
+            return prefix
+        return "speech"
+
     buckets = defaultdict(dict)
     for score, t, label in candidates:
-        key = label.split(" ")[0]
-        if key in ("Всплеск", "Громче"):
-            key = "volume"
+        key = kind(label)
         for j in range(int(t) - 2, int(t) + 3):
             buckets[j][key] = max(buckets[j].get(key, 0), score)
 
     def quality(row):
-        score, t, _ = row
-        others = sorted(buckets[int(t)].values(), reverse=True)[1:4]
-        return score + sum(others) * 0.55 + min(3, len(others)) * 12
+        score, t, label = row
+        nearby = buckets[int(t)]
+        others = sorted((min(80, v) for k,v in nearby.items() if k != kind(label)), reverse=True)[:3]
+        return score + sum(others) * 0.55 + len(others) * 12
 
+    options["_signals"] = {}
     for _, center, label in sorted(candidates, key=quality, reverse=True):
         s = max(start, min(center - length * options.get("before", 0.58), end - length))
         e = min(s + length, end)
@@ -317,6 +338,7 @@ def analyze(path, start, end, options, lines):
         if any(abs(s - r[0]) < options.get("gap", 0) for r in results):
             continue
         options["_centers"][round(s, 3)] = center
+        options["_signals"][round(s, 3)] = sorted(buckets[int(center)])
         results.append([round(s, 3), round(e, 3), label])
         if len(results) >= count:
             break

@@ -32,7 +32,7 @@ def send(profile, key, path, data, mime="application/json"):
     key = key.strip()
     if not key or not key.isascii() or any(c.isspace() for c in key):
         raise ValueError("Check your API key.")
-    headers = {"Content-Type": mime, "User-Agent": "ClipForge/0.3"}
+    headers = {"Content-Type": mime, "User-Agent": "ClipForge/0.8"}
     if profile["type"] == "anthropic":
         headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
     else:
@@ -50,6 +50,10 @@ def send(profile, key, path, data, mime="application/json"):
 
 
 def highlight(lines, profile, key, prompt):
+    if not profile.get("model","").strip():
+        raise ValueError("Select a text model / Укажите текстовую модель")
+    if not lines:
+        raise ValueError("Add captions first / Сначала добавьте субтитры")
     text = "\n".join(f"{s:.2f}-{e:.2f} {t}" for s, e, t, *_ in lines)
     if len(text) > 35000:
         raise ValueError(
@@ -89,6 +93,8 @@ def recognize(audio, start, end, lang, profile, key):
         raise ValueError(
             "Choose an OpenAI-compatible speech endpoint or local Whisper."
         )
+    if not profile.get("audio","").strip():
+        raise ValueError("Choose a speech model or local Whisper / Укажите модель речи или выберите Whisper")
     if len(audio) < 1000:
         raise ValueError("Empty audio.")
     boundary = secrets.token_hex(16)
@@ -111,11 +117,18 @@ def recognize(audio, start, end, lang, profile, key):
         data.encode() + audio + f"\r\n--{boundary}--\r\n".encode(),
         "multipart/form-data; boundary=" + boundary,
     )
-    return [
-        [
-            start + float(x["start"]),
-            min(end, start + float(x["end"])),
-            (x.get("word") or x.get("text", "")).strip(),
-        ]
-        for x in (res.get("words") or res.get("segments") or [])
-    ]
+    rows = []
+    try:
+        for x in res.get("words") or res.get("segments") or []:
+            a,b = float(x["start"]),float(x["end"])
+            text = (x.get("word") or x.get("text") or "").strip()
+            if not (math.isfinite(a) and math.isfinite(b) and text):
+                continue
+            lo,hi = max(start,start+a),min(end,start+b)
+            if lo < hi:
+                rows.append([lo,hi,text])
+    except (AttributeError,TypeError,ValueError,KeyError):
+        raise ValueError("Invalid speech timestamps / Неверные метки времени") from None
+    if not rows and res.get("text"):
+        raise ValueError("Speech model returned no timestamps / Модель не вернула метки времени")
+    return sorted(rows, key=lambda x:x[0])

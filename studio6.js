@@ -22,6 +22,7 @@ function search6(f) {
         group6(T('Длительность и рейтинг', 'Length and ranking'), duo(check('adapt6', T('Гибкие границы', 'Adaptive bounds'), f.adaptive !== false) + check('snap6', T('Делить по паузам', 'Split near pauses'), f.snap !== false)) +
             duo(num('min6', T('Минимум, с', 'Min, s'), f.minimum || 10, 1, 180) + num('max6', T('Максимум, с', 'Max, s'), f.maximum || 45, 4, 180)) +
             duo(num('score6', T('Отбор от 1 до 10', 'Minimum score (1–10)'), f.minScore || 1, 1, 10) + check('prefer6', T('Фразы в приоритете', 'Prioritize phrases'), f.prioritize !== false)) +
+            check('unique8', T('Пропускать похожие реплики', 'Skip repeated dialogue'), f.unique !== false) +
             check('history6', T('Исключать прошлые нарезки этого файла', 'Skip previous cuts across projects'), f.history === true) +
             hint(T('Оценка учитывает начало, речь, реакции и звук. Для поиска реплик включите Whisper или загрузите SRT.', 'Score combines opening, speech, reactions and sound. Use Whisper or SRT for phrases.'))) +
         duo(btn6('series6', T('Выбрать серии', 'Select episodes')) + btn6('phrase6', T('Прослушать совпадения', 'Audition phrases')))
@@ -30,6 +31,7 @@ function search6(f) {
 function setSearch6(f) {
     Object.assign(f, {
         smart: true,
+        unique: $('unique8').checked,
         adaptive: $('adapt6').checked,
         minimum: number('min6'),
         maximum: number('max6'),

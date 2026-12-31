@@ -140,6 +140,24 @@ class Context:
         )
         return round(max(self.start, s), 3), round(min(self.end, e), 3)
 
+    def fingerprint(self, s, e):
+        i = bisect.bisect_left(self.times, s)
+        rows = self.lines[i:bisect.bisect_left(self.times, e)]
+        words = tokens(" ".join(row[2] for row in rows))
+        return set(zip(words, words[1:], words[2:])) if len(words) >= 8 else set()
+
+    def contrast(self, s, e):
+        lo = max(0, int((s-self.start)*4))
+        hi = int((e-self.start)*4)
+        local = self.levels[max(0,lo-80):lo] + self.levels[hi:hi+80]
+        clip = self.levels[lo:hi]
+        if len(clip) < 3 or not local:
+            return 0
+        sustained = max(min(a,b) for a,b in zip(clip,clip[1:]))
+        if max(clip) - sustained > 16:
+            return -2
+        return int(sustained > max(-50,statistics.median(local)+9))
+
     def score(self, s, e, reason):
         i = bisect.bisect_left(self.times, s)
         rows = self.lines[i : bisect.bisect_left(self.times, e)]
@@ -209,8 +227,11 @@ def refine(path, start, end, o, lines, results):
 
         reactions = perception.detect_events(path, start, end, o, [])
     rated = []
+    signals = {}
+    smart = o["mode"] == "peaks" and o.get("smart")
     last = start
     for j, (s, e, reason) in enumerate(results):
+        evidence = o.get("_signals", {}).get(s, [])
         if parts and o.get("snap"):
             s = last
             if j + 1 < len(results):
@@ -233,6 +254,15 @@ def refine(path, start, end, o, lines, results):
         if any(min(e, y) > max(s, x) for x, y in o.get("exclude", [])):
             continue
         grade = ctx.score(s, e, reason)
+        if o["mode"] == "movie":
+            cut = re.fullmatch(r"scene · (\d+)%", reason)
+            if cut:
+                grade = min(10, grade + round(int(cut[1]) * .075))
+        if smart:
+            bonus = min(3, max(0,len(evidence)-1))
+            grade = max(1,min(10, grade + bonus + ctx.contrast(s,e)))
+            if len(evidence) > 1:
+                signals[s] = " + ".join(evidence)
         if reactions:
             best = max((r for r in reactions if s <= r[1] < e), default=None)
             if best:
@@ -245,6 +275,19 @@ def refine(path, start, end, o, lines, results):
             rated.append([s, e, reason, grade])
     if parts and o.get("rate") or o["mode"] == "peaks":
         rated.sort(key=lambda r: (r[2].startswith("Фраза"), r[3]), reverse=True)
+    if smart:
+        kept, seen = [], []
+        for a,b,reason,score in rated:
+            if o.get("unique", True) and not reason.startswith("Фраза"):
+                key = ctx.fingerprint(a,b)
+                if key and any(len(key & prev) >= .78 * len(key | prev) for prev in seen):
+                    continue
+                if key:
+                    seen.append(key)
+            if a in signals:
+                reason += " · " + signals[a]
+            kept.append([a,b,reason,score])
+        rated = kept
     return [[a, b, f"{reason} · {score}/10"] for a, b, reason, score in rated]
 
 

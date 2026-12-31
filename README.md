@@ -6,7 +6,16 @@ Portable projects can include a sibling .json.media folder. Keep the two togethe
 
 A Windows editor for turning recordings, movies and live streams into short clips. Review the same project in Studio, Review and Text, then export MP4s for vertical, horizontal or square playback.
 
-**0.7 beta · Windows 10/11 x64 · English and Russian**
+## 0.8 preview
+
+- Open Length and ranking to skip repeated dialogue. Smart search compares quiet and loud sections locally. Matching keywords bypass repeat filtering. Scores are heuristic, not probabilities.
+- In My presets, open Template editor to position captions, pick a color and adjust the split. Choose Update styles to fetch the optional data-only styles.json from this repository's main branch. Custom presets stay separate.
+- Enable speech cleanup in My presets and apply it before export. Use word timings for best results. The source timeline stays unchanged. Gaps without dialogue may contain music or action. Preview before sharing. Cleanup supports up to 60 cuts per clip.
+- System settings can check available memory, disk space, selected models and audio tracks. Apply recommendations to set the current output size and speech memory mode.
+- Providers includes [OpenRouter Free](https://openrouter.ai/openrouter/free) and [Gemini](https://ai.google.dev/gemini-api/docs/openai) text profiles. Supply your own key. Enter an available model ID for Gemini and verify provider pricing before use.
+- Individual models can be verified and repaired without replacing the editor. Model versions are pinned to this build.
+
+**0.8 beta · Windows 10/11 x64 · English and Russian**
 
 ## Get started
 

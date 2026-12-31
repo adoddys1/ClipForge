@@ -230,6 +230,7 @@ function optionsFor(m) {
         id: m.id,
         partLabel: f.partTitle && f.partSeparate ? '#' + Math.max(1, parts.indexOf(m) + 1) : '',
         title: title.replace(/^ · /, ''),
+        transcript8: (f.cleanFillers || f.cleanGaps) ? lines : [],
         subs: f.subs ? lines.map(([s, e, t, timing]) => [s, e, clean(t, f.censor), timing || null]) : [],
         start: m.lo,
         end: m.hi,
@@ -305,6 +306,7 @@ async function systemBox() {
             30: '30 d',
             90: '90 d'
         }, 30) + button('purge', T('Очистить', 'Clean'))) +
+        button('doctor8', T('Проверить компьютер и проект', 'Check computer and project'), 'on') +
         duo(button('report', T('Отчёт', 'Diagnostics'), 'on') + button('update', T('Обновления', 'Updates'), 'on')) + button('systemDone', T('Применить', 'Apply'), 'prime')))
 }
 async function systemDone() {
@@ -388,6 +390,32 @@ Object.assign(extraActions, {
     system: systemBox,
     systemDone,
     resume,
+    doctor8: async () => {
+        const d = await api.health(current()?.id || '')
+        const low = d.ramGB && (d.ramGB < 12 || d.threads <= 4)
+        const issues = []
+        if (!d.FFmpeg) issues.push(T('Нет FFmpeg. Повторно скачайте приложение.', 'FFmpeg missing. Download ClipForge again.'))
+        if (d.freeGB < 4) issues.push(T('Освободите место для временных файлов.', 'Free disk space for temporary files.'))
+        if (d.audio_tracks === 0) issues.push(T('Нет аудиодорожки. Импортируйте SRT.', 'No audio. Import SRT captions.'))
+        for (const [k,v] of Object.entries({face:'YuNet',ast:'AST',clip:'CLIP',e5:'E5',speech:'Whisper'}))
+            if (prefs.features[k] && !d[v]) issues.push(v + T(' не найдена. Откройте настройки моделей.', ' missing. Open model settings.'))
+        const message = [d.threads+' CPU · '+(d.ramGB || '?')+' GB RAM · '+d.freeGB+' GB '+T('свободно','free'),
+            ...issues, low ? T('Рекомендую 720p, 30 fps и экономию памяти.', 'Recommended 720p, 30 fps and low memory mode.') :
+            T('Рекомендую 1080p, 30 fps и автовыбор устройства.', 'Recommended 1080p, 30 fps and automatic device selection.')]
+        show(T('Диагностика','Diagnostics'),section(message.map(x=>'<p>'+esc(x)+'</p>').join('') +
+            button('auto8', T('Применить рекомендации', 'Apply recommendations'),'prime') +
+            button('page-models',T('Модели','Models'))))
+        extraActions.auto8 = async () => {
+            adv().device = 'auto'
+            adv().low = !!low
+            state.quality = low ? '720' : '1080'
+            state.fps60 = false
+            await save()
+            closeBox()
+            controls()
+            size()
+        }
+    },
     report: async () => {
         let p = await api.report(current()?.id || '');
         if (p) $('notice').textContent = p

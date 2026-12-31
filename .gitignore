@@ -10,6 +10,7 @@
 *.safetensors
 *.onnx
 *.json
+!styles.json
 *.wav
 *.mp4
 !rings.mp4

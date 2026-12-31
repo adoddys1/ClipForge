@@ -2,7 +2,7 @@ import storage,release
 """Desktop integrations and private recovery state."""
 
 import sys, os, time, threading, subprocess, ctypes, shutil, json, hashlib, re
-import urllib.request
+import urllib.request, urllib.error
 from pathlib import Path
 import webview, engine, settings, production, finishing, perception, semantic
 
@@ -284,6 +284,32 @@ class Features(library6.Library):
                 "free": round(shutil.disk_usage(app.cache).free / 2**30, 1),
                 "recovery": storage.restore(dst) is not None, "broken":broken,
             }
+
+    def style_pack(self):
+        url = f"https://raw.githubusercontent.com/{release.REPO}/main/styles.json"
+        try:
+            with urllib.request.urlopen(url,timeout=12) as res:
+                raw = res.read(32769)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return []
+            raise
+        if len(raw)>32768:
+            raise ValueError("Style pack too large")
+        rows = json.loads(raw)
+        if not isinstance(rows,list) or len(rows)>50:
+            raise ValueError("Invalid style pack")
+        for r in rows:
+            if not isinstance(r,dict) or set(r)!={"name","shape","color","size","y","stroke"}:
+                raise ValueError("Invalid template fields")
+            if not isinstance(r["name"],str) or not 1<=len(r["name"])<=48 or r["shape"] not in ["v","q","h"]:
+                raise ValueError("Invalid template")
+            if not isinstance(r["color"],str) or not re.fullmatch("#[0-9a-fA-F]{6}",r["color"]):
+                raise ValueError("Invalid color")
+            for key,lo,hi in [("size",3,12),("y",5,95),("stroke",0,8)]:
+                if type(r[key]) is not int or not lo<=r[key]<=hi:
+                    raise ValueError("Invalid size")
+        return rows
 
     def health(self, id):
         data = {

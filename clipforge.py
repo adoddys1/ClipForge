@@ -308,6 +308,11 @@ def render(o, dest):
         graph = compositor.mask(graph, box, w, h, index)
     graph, audio = finishing.graph_filters(graph, args, o, sources, w, h, top, length)
     graph += ",ass=clip.ass:fontsdir=.[out]"
+    if o.get("cleanGaps") or o.get("cleanFillers"):
+        o, ranges = finishing.speech_edits(o)
+        if ranges:
+            has_audio = audio != "0:a:0?" or bool(production.inspect(path)["tracks"])
+            graph, audio = finishing.splice(graph, audio, ranges, has_audio)
     with tempfile.TemporaryDirectory(dir=cache) as wd:
         if o.get("fontId") in sources:
             shutil.copyfile(sources[o["fontId"]], Path(wd) / "custom.ttf")
