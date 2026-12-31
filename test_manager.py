@@ -34,3 +34,15 @@ class ManagerTests(unittest.TestCase):
             m.push('files')
             self.assertEqual(git.call_args.args,('push','origin','HEAD:refs/heads/main'))
 
+
+    def test_missing_receipt(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(m,"DIST",Path(d)):
+            with self.assertRaisesRegex(ValueError,"сборки"):
+                m.verify()
+
+    def test_stable_filter(self):
+        from test_v7 import fake
+        rows=[None,dict(tag_name=None),dict(tag_name="v1.1.0",assets=[{},None]),fake("v1.1.0-beta"),fake("v1.0.1")]
+        with patch.object(release,"VERSION","1.0.0"),patch.object(release,"BETA",False):
+            self.assertEqual(max(release.candidates(rows,False))[1],"v1.0.1")
+            self.assertEqual(max(release.candidates(rows,True))[1],"v1.1.0-beta")

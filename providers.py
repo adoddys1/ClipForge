@@ -32,7 +32,7 @@ def send(profile, key, path, data, mime="application/json"):
     key = key.strip()
     if not key or not key.isascii() or any(c.isspace() for c in key):
         raise ValueError("Check your API key.")
-    headers = {"Content-Type": mime, "User-Agent": "ClipForge/0.8"}
+    headers = {"Content-Type": mime, "User-Agent": "ClipForge/1.0"}
     if profile["type"] == "anthropic":
         headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
     else:

@@ -1,10 +1,10 @@
-## ClipForge 0.9.0 Beta
+## ClipForge 1.0.0
 
-Windows 10 and 11 x64. Download ClipForge-0.9.0.exe to run the editor. ClipForge-Manager.exe is for maintainers with a source checkout.
+Windows 10 and 11 x64. Download ClipForge-1.0.0.exe for the editor. ClipForge-Manager.exe is for maintainers with a source checkout.
 
-- Test stream availability without recording.
-- Retry interrupted HLS media playlists and log missing segments.
-- Retain the rendered file and caption if delivery is unconfirmed. Check TikTok chunk acknowledgements and require YouTube and TikTok upload IDs.
-- Explain common cloud errors and rate limits.
+- Stable releases exclude beta updates by default on new installations. Existing update preferences are preserved.
+- Ignore incomplete GitHub release entries and continue checking available updates.
+- Manager previews version changes, updates the release notes heading and can verify both executables without rebuilding.
+- Includes 0.9 live stream recovery, local speech tools and export recovery.
 
-Verify the destination before retrying a failed upload. Some stream formats require a manual restart.
+Back up projects before upgrading. Windows may show a warning for unsigned executables. External service availability and pricing vary.

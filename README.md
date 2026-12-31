@@ -6,7 +6,7 @@ Portable projects can include a sibling .json.media folder. Keep the two togethe
 
 A Windows editor for turning recordings, movies and live streams into short clips. Review the same project in Studio, Review and Text, then export MP4s for vertical, horizontal or square playback.
 
-## 0.9 Beta
+## 1.0 stable
 
 - Use Live stream → Check without recording to test a channel before starting. An online result means that the source resolved. It does not guarantee uninterrupted recording.
 - Simple HLS media playlists can resume after a failed playlist reload. Up to four attempts are made. Keep capture.log with the original segments when reporting interruptions. Missing segments cannot be recovered if they have left the live window. Master playlists and expiring links may need a manual restart.
@@ -22,11 +22,11 @@ A Windows editor for turning recordings, movies and live streams into short clip
 - The Providers tab includes [OpenRouter Free](https://openrouter.ai/openrouter/free) and [Gemini](https://ai.google.dev/gemini-api/docs/openai) text profiles. Supply your own key. Enter an available model ID for Gemini and verify provider pricing before use.
 - Individual models can be verified and repaired without replacing the editor. Model versions are pinned to this build.
 
-**0.9 Beta · Windows 10/11 x64 · English and Russian**
+**1.0 stable · Windows 10/11 x64 · English and Russian**
 
 ## Get started
 
-1. Download the versioned editor EXE from [GitHub Releases](https://github.com/adoddys1/ClipForge/releases) (for 0.9 Beta, choose ClipForge-0.9.0.exe). This is an unsigned portable program. It contains the Python runtime, FFmpeg and editor. You need [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+1. Download the versioned editor EXE from [GitHub Releases](https://github.com/adoddys1/ClipForge/releases) (for 1.0, choose ClipForge-1.0.0.exe). This is an unsigned portable program. It contains the Python runtime, FFmpeg and editor. You need [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 2. Run the EXE. The setup panel can install a per-user copy and Start menu shortcut. This step is optional. Choose the interface language, appearance, output folder and editing defaults. Changing languages takes effect after a restart. In Russian, select **Основное → Язык интерфейса → English → Готово**.
 3. Under **Models**, choose the local features you need. Click **Download missing models** if you want to install weights. Existing compatible models are detected. You can skip all downloads and use duration splitting, scene changes, imported SRT and volume peaks.
 4. Choose **Open → Open file**. An H.264 MP4 with AAC audio works best. For other codecs, use **Project → Audio track / convert**. Converting a movie can take time and disk space.

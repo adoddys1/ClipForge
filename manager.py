@@ -87,10 +87,15 @@ def test():
 
 
 def verify():
-    receipt=json.loads((DIST/'verified.json').read_text('utf8'))
+    try:
+        receipt=json.loads((DIST/'verified.json').read_text('utf8'))
+        if not isinstance(receipt,dict) or not all(k in receipt for k in ('tag','source','exe')):
+            raise ValueError()
+    except (OSError,ValueError):
+        raise ValueError("Нет проверенной сборки. Нажмите «1 Проверить и собрать».") from None
     tag,name=identity()
     if receipt['tag']!=tag or receipt['source']!=sources() or any(
-        digest(DIST/f)!=receipt['exe'][f] for f in (name,"ClipForge-Manager.exe")):
+        not (DIST/f).is_file() or digest(DIST/f)!=receipt['exe'].get(f) for f in (name,"ClipForge-Manager.exe")):
         raise ValueError("Файлы изменились. Сначала соберите версию заново.")
 
 
@@ -195,14 +200,32 @@ def gui(smoke=False):
         b.pack(side="left",padx=3)
         actions.append(b)
     if not (ROOT/'release.py').exists():
-        box.showinfo("ClipForge","Поместите Manager рядом с release.py в исходниках ClipForge.")
+        if smoke:raise RuntimeError("Missing source checkout")
+        if box.askyesno("ClipForge","Manager работает из папки исходников. Открыть инструкцию на GitHub?"):
+            webbrowser.open(WEB+"/blob/main/MANAGER-RU.md")
         root.destroy()
         return
     root.configure(pady=14)
     header=label("ClipForge   /   "+identity()[0],22,accent)
     label("Локальная сборка  •  Windows x64  •  adoddys1/ClipForge",10)
     def version(i):
-        if box.askyesno("Версия","Изменить номер в исходниках?"):
+        current,beta=stamp()
+        if i is None and not beta:
+            box.showinfo("Версия","Эта версия уже стабильная.")
+            return
+        parts=list(map(int,current.split(".")))
+        if i is not None:
+            parts[i]+=1
+            parts[i+1:]=[0]*(2-i)
+        target=".".join(map(str,parts))+("-beta" if i is not None else "")
+        if box.askyesno("Версия",f"{identity()[0]} → v{target}\nОбновить номер и заголовок NOTES.md?"):
+            notes=ROOT/"NOTES.md"
+            body=notes.read_text("utf-8-sig")
+            heading="## ClipForge "+target.replace("-beta"," Beta")
+            updated=re.sub(r"^## ClipForge [^\n]+",heading,body,count=1)
+            if updated==body and not body.startswith(heading):
+                updated=heading+"\n\n"+body
+            notes.write_text(updated,"utf8")
             bump(i,i is not None)
             header.config(text="ClipForge   /   "+identity()[0])
             log("Обновите NOTES.md перед сборкой.")
@@ -230,6 +253,10 @@ def gui(smoke=False):
     btn(line,"3   Релизы ↗",lambda:webbrowser.open(WEB+"/releases"))
     label("GitHub Actions повторно тестирует сборку. Публикация вручную через Publish release.",10)
     line=row()
+    def recheck():
+        verify()
+        log("Проверены исходники и обе контрольные суммы · "+identity()[0])
+    btn(line,"Сверить EXE",lambda:job(recheck))
     btn(line,"Только тесты",lambda:job(test))
     btn(line,"Папка EXE",lambda:os.startfile(DIST if DIST.exists() else ROOT))
     btn(line,"Статус Actions ↗",lambda:webbrowser.open(WEB+"/actions"))

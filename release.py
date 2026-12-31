@@ -3,8 +3,8 @@ import re, json, hashlib, shutil, urllib.request, os, subprocess, sys
 from pathlib import Path
 import settings
 
-VERSION = "0.9.0"
-BETA = True
+VERSION = "1.0.0"
+BETA = False
 REPO = "adoddys1/ClipForge"
 BASE = f"https://github.com/{REPO}/releases/download/"
 TAG = f"v{VERSION}" + ("-beta" if BETA else "")
@@ -13,7 +13,9 @@ EXE = "ClipForge-" + ("0.7" if VERSION == "0.7.0" and BETA else VERSION) + ".exe
 
 def candidates(rows, beta):
     for row in rows:
-        tag = row.get("tag_name", "")
+        if not isinstance(row,dict) or not isinstance(row.get("tag_name"),str):
+            continue
+        tag = row["tag_name"]
         m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(-beta)?", tag)
         if not m or row.get("draft"):
             continue
@@ -22,10 +24,15 @@ def candidates(rows, beta):
         if (preview and not beta) or key <= (*map(int,VERSION.split(".")),not BETA):
             continue
         name = f"ClipForge-{'.'.join(m.groups()[:3])}.exe"
-        for a in row.get("assets", []):
+        assets = row.get("assets")
+        if not isinstance(assets,list):
+            continue
+        for a in assets:
+            if not isinstance(a,dict) or not isinstance(a.get("digest"),str):
+                continue
             url = BASE + tag + "/" + name
             digest = a.get("digest") or ""
-            if a["name"] == name and a["browser_download_url"] == url and re.fullmatch("sha256:[0-9a-f]{64}",digest):
+            if a.get("name") == name and a.get("browser_download_url") == url and re.fullmatch("sha256:[0-9a-f]{64}",digest):
                 yield key,tag,name,url,digest
 
 
