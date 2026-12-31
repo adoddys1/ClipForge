@@ -246,7 +246,9 @@ class Capture:
         )
         self.lines = lines
         hits = discovery.find(file, 0, dur, options, lines)
-        offset = int(file.stem.split("-")[-1]) * self.interval
+        offset = options.get("_captureOffset")
+        if offset is None:
+            offset = int(file.stem.split("-")[-1]) * self.interval
         import intelligence
         self.history = [v for v in self.history if v > offset - 3600]
         ranked = [[a+offset,b+offset,*rest] for a,b,*rest in hits]
@@ -361,6 +363,8 @@ class Capture:
                 "segment",
                 "-segment_time",
                 str(self.interval),
+                "-segment_time_delta",
+                "0.05",
                 "-reset_timestamps",
                 "1",
                 "Live-%05d.mp4",
@@ -381,6 +385,7 @@ class Capture:
             if self.stop_event.is_set():
                 self.stop()
             j = 0
+            elapsed = 0.0
             while True:
                 file = self.folder / f"Live-{j:05}.mp4"
                 finished = p.poll() is not None
@@ -393,14 +398,19 @@ class Capture:
                     except Exception as exc:
                         self.note(f"skip {file.name} {type(exc).__name__}")
                         self.error=self.error or "segment"
+                        elapsed += self.interval
                         continue
                     dur = meta["duration"]
+                    offset = elapsed
+                    elapsed += dur
                     if dur < 0.2:
                         continue
                     try:
                         options = dict(self.options or {})
+                        if options:
+                            options["_captureOffset"] = offset
                         if self.chat:
-                            begin = started + (j - 1) * self.interval
+                            begin = started + offset
                             options["chat"] = [
                                 v - begin
                                 for v in self.chat.events

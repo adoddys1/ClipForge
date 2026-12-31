@@ -95,7 +95,8 @@ class Ranking(unittest.TestCase):
         with patch("discovery.find",return_value=[[15,20,"best"],[0,4,"first"]]):
             self.assertEqual(session.analyze(Path("Live-00000.mp4"),30,dict(hour=1)),[[15,20,"best"]])
             self.assertEqual(session.analyze(Path("Live-00001.mp4"),30,dict(hour=1)),[])
-            self.assertEqual(len(session.analyze(Path("Live-00121.mp4"),30,dict(hour=1))),1)
+            self.assertEqual(len(session.analyze(Path("Live-00002.mp4"),30,dict(hour=1,_captureOffset=3601.5))),1)
+            self.assertEqual(session.history[-1],3616.5)
 
     def test_text_profile_no_audio(self):
         import providers
