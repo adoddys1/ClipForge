@@ -6,10 +6,12 @@ import socket, ssl, threading, time
 from providers import NoRedirect
 
 
-def request(url, data, headers, method="POST"):
+def request(url, data, headers, method="POST", expected=None):
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.build_opener(NoRedirect()).open(req, timeout=240) as r:
+            if expected is not None and r.status != expected:
+                raise ValueError("Incomplete upload")
             return r.headers, r.read(1048576)
     except urllib.error.HTTPError as ex:
         raise ValueError(
@@ -97,8 +99,13 @@ def upload(file, service, token, title, recipient="", when="", options=None):
                 },
                 "PUT",
             )
-        return "YouTube · " + json.loads(body)["id"]
+        video_id = json.loads(body).get("id")
+        if not isinstance(video_id,str) or not video_id.strip():
+            raise ValueError("YouTube did not confirm delivery")
+        return "YouTube · " + video_id
     if service == "tiktok":
+        if not size:
+            raise ValueError("Empty video")
         chunk = min(10_000_000, size)
         count = size // chunk
         payload = {
@@ -139,9 +146,13 @@ def upload(file, service, token, title, recipient="", when="", options=None):
             json.dumps(payload).encode(),
             headers,
         )
-        result = json.loads(body).get("data") or {}
+        receipt = json.loads(body)
+        result = receipt.get("data") or {}
         url = result.get("upload_url", "")
-        if not url.startswith("https://"):
+        publish_id = result.get("publish_id")
+        if ((receipt.get("error") or {}).get("code") not in (None,"ok")
+                or not isinstance(publish_id,str) or not publish_id.strip()
+                or not url.startswith("https://")):
             raise ValueError("TikTok did not accept the upload")
         with file.open("rb") as f:
             for i in range(count):
@@ -153,9 +164,9 @@ def upload(file, service, token, title, recipient="", when="", options=None):
                         "Content-Type": "video/mp4",
                         "Content-Range": f"bytes {i * chunk}-{f.tell() - 1}/{size}",
                     },
-                    "PUT",
+                    "PUT", expected=201 if i + 1 == count else 206,
                 )
-        return "TikTok · " + str(result.get("publish_id", ""))
+        return "TikTok · " + publish_id
     raise ValueError("Unknown destination")
 
 

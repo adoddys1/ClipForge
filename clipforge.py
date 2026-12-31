@@ -434,17 +434,11 @@ class Api(advanced.Features):
     def speech_range(self, id, a, b, lang):
         return discovery.captions(sources[id], a, b, lang)
 
+    def stream_probe(self, url):
+        return production.probe_live(url)
+
     def is_live(self, url):
-        try:
-            if url.split("?")[0].lower().endswith(".m3u8"):
-                if not url.startswith("https://"):
-                    return False
-                with urllib.request.urlopen(url, timeout=10) as r:
-                    text = r.read(128000)
-                    return b"#EXTM3U" in text and b"#EXT-X-ENDLIST" not in text
-            return bool(production.resolve_live(url))
-        except Exception:
-            return False
+        return self.stream_probe(url) == "online"
 
     def install_models(self, names):
         def progress(i, j, n, done, total):
@@ -532,12 +526,32 @@ class Api(advanced.Features):
             captures[name].stop()
 
     def share(self, opts, service, token, title, recipient, when, options=None):
-        with tempfile.TemporaryDirectory(dir=cache) as wd:
-            target = Path(wd) / "clip.mp4"
-            render(opts, target)
-            return sharing.upload(
-                target, service, token, title, recipient, when, options
-            )
+        # Keep a complete local copy if the platform does not confirm delivery.
+        root = Path(settings.read().get("output") or Path.home() / "Videos" / "ClipForge")
+        root.mkdir(parents=True,exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="Transfer-", dir=root))
+        target = folder / "clip.mp4"
+        caption = folder / "caption.txt"
+        try:
+            render(opts,target)
+            text = str(title or "") + "\n\n" + str((options or {}).get("description",""))
+            caption.write_text(text.strip(),encoding="utf8")
+        except Exception:
+            if not target.exists() and not caption.exists():
+                folder.rmdir()
+            raise
+        try:
+            result = sharing.upload(target,service,token,title,recipient,when,options)
+        except Exception:
+            message = "Delivery unconfirmed. Verify before retrying. MP4 + TXT: " if settings.read().get("locale")=="en" else "Отправка не подтверждена. Перед повтором проверьте публикацию. MP4 и TXT: "
+            raise ValueError(message + str(folder)) from None
+        try:
+            target.unlink()
+            caption.unlink()
+            folder.rmdir()
+        except OSError:
+            pass
+        return result
 
     def open_output(self):
         path = Path(

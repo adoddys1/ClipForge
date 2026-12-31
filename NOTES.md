@@ -1,10 +1,10 @@
-## ClipForge 0.8.0 Beta
+## ClipForge 0.9.0 Beta
 
-- Find highlights using local audio contrast, dialogue, reactions and chat. Filter recurring dialogue and inspect supporting signals.
-- Score movie cuts within the selected range. Prefer top-ranked highlights under stream limits, align chat to recorded segment durations and stop stalled captures.
-- Check text and speech model selections before submitting a request. Discard invalid speech timestamps.
-- Reduce abrupt switches between faces and optionally trim speech gaps and timed filler words on export.
-- Create vertical templates, save reusable presets and refresh the optional style library.
-- Check your computer and apply suggested render settings. Set up OpenRouter or Gemini text profiles with your own key.
+Windows 10 and 11 x64. Download ClipForge-0.9.0.exe to run the editor. ClipForge-Manager.exe is for maintainers with a source checkout.
 
-Windows 10/11 x64. Keep a project backup and review speech edits before sharing.
+- Test stream availability without recording.
+- Retry interrupted HLS media playlists and log missing segments.
+- Retain the rendered file and caption if delivery is unconfirmed. Check TikTok chunk acknowledgements and require YouTube and TikTok upload IDs.
+- Explain common cloud errors and rate limits.
+
+Verify the destination before retrying a failed upload. Some stream formats require a manual restart.

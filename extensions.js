@@ -688,7 +688,9 @@ async function sendNext() {
             uncertain: inFlight6 === task,
             token: undefined
         })
-        historyLog.unshift(new Date().toLocaleTimeString() + ' · ' + task.service + ' · ' + T('Ошибка · проверьте доставку', 'Failed · verify delivery'))
+        const detail = (e?.message || '').split('Traceback')[0].trim()
+        const safe = /^(Delivery unconfirmed\.|Отправка не подтверждена\.)/.test(detail)
+        historyLog.unshift(new Date().toLocaleTimeString() + ' · ' + task.service + ' · ' + (safe ? detail : T('Ошибка · проверьте доставку', 'Failed · verify delivery')))
         status(historyLog[0])
     } finally {
         inFlight6 = null;

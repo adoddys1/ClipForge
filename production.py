@@ -171,6 +171,40 @@ def movie_scenes(path, start, end, options):
     return selected
 
 
+def stream_error(exc):
+    """Expose a short status without echoing private stream URLs or service responses."""
+    reason = str(exc).casefold()
+    code = getattr(exc, "code", None)
+    if code == 429 or "429" in reason:
+        return "quota"
+    if code in (401,403) or any(t in reason for t in ("403", "401", "sign in", "login required", "private video")):
+        return "access"
+    if "live stream recording is not available" in reason or "ended" in reason:
+        return "ended"
+    if any(t in reason for t in ("offline","not live","no accessible live","is not currently live")):
+        return "offline"
+    if isinstance(exc, TimeoutError) or "timed out" in reason:
+        return "timeout"
+    if isinstance(exc, ValueError):
+        return "invalid"
+    return "connection"
+
+
+def probe_live(url):
+    try:
+        source = resolve_live(url)
+        if urllib.parse.urlsplit(url).path.lower().endswith(".m3u8"):
+            with urllib.request.urlopen(source,timeout=10) as result:
+                data = result.read(131072)
+            if not data.lstrip().startswith(b"#EXTM3U"):
+                return "invalid"
+            if b"#EXT-X-ENDLIST" in data:
+                return "ended"
+        return "online"
+    except Exception as exc:
+        return stream_error(exc)
+
+
 def resolve_live(url):
     u = urllib.parse.urlsplit(url)
     if u.scheme != "https" or not u.hostname or u.username or u.password:
@@ -207,6 +241,39 @@ def resolve_live(url):
     if not info.get("is_live") or not info.get("url", "").startswith("https://"):
         raise ValueError("No accessible live video")
     return info["url"]
+
+
+def hls_window(url):
+    """Read sequence and durations only. Never persist URLs from a playlist."""
+    if not urllib.parse.urlsplit(url).path.lower().endswith(".m3u8"):
+        return None
+    try:
+        with urllib.request.urlopen(url,timeout=5) as res:
+            raw = res.read(512001)
+        if len(raw)>512000 or not raw.startswith(b"#EXTM3U"):
+            return None
+        seq = re.search(rb"#EXT-X-MEDIA-SEQUENCE:(\d+)",raw)
+        durations = [float(t) for t in re.findall(rb"(?m)^#EXTINF:([0-9.]+)",raw)]
+        if durations and min(durations)>0:
+            return (int(seq[1]) if seq else 0,durations,b"#EXT-X-ENDLIST" in raw)
+    except (OSError,ValueError):
+        pass
+    return None
+
+
+def resume_position(initial, window, elapsed):
+    first, durations, ended = window
+    skipped = first - initial
+    if skipped > 0:
+        # A sliding window dropped old segments. Estimate only across the missing span.
+        elapsed -= skipped * durations[0]
+    elif skipped < 0:
+        elapsed += sum(durations[:-skipped])
+    index = 0
+    while index < len(durations) and elapsed >= durations[index] - .12:
+        elapsed -= durations[index]
+        index += 1
+    return index, max(0,elapsed), elapsed < -.15
 
 
 class Capture:
@@ -314,25 +381,50 @@ class Capture:
                     p.terminate()
                 break
 
+    def start_process(self, cmd):
+        p = self.process = subprocess.Popen(
+            cmd, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, creationflags=0x08000000,
+        )
+        self.network_failure = False
+        def read_errors():
+            with p.stderr:
+                for line in p.stderr:
+                    if any(mark in line.lower() for mark in (
+                        b"failed to reload playlist", b"error during demuxing",
+                        b"connection reset", b"connection timed out", b"http error 5",
+                    )):
+                        self.network_failure = True
+        self.reader = threading.Thread(target=read_errors,daemon=True)
+        self.reader.start()
+        self.watcher = threading.Thread(target=self.supervise,args=(p,),daemon=True)
+        self.watcher.start()
+        self.status = "recording"
+        return p
+
     def run(self):
         try:
-            url = str(self.url) if self.local else resolve_live(self.url)
+            try:
+                url = str(self.url) if self.local else resolve_live(self.url)
+            except Exception as exc:
+                self.error = stream_error(exc)
+                self.note(self.error)
+                self.status = "done"
+                return
             if self.stop_event.is_set():
                 self.status = "done"
                 return
-            args = (
-                ["-re"]
-                if self.local
-                else [
+            args = ["-re"] if self.local else []
+            if not self.local or url.startswith(("https://", "http://")):
+                args.extend([
                     "-reconnect","1","-reconnect_streamed","1",
                     "-reconnect_on_network_error","1","-reconnect_on_http_error","5xx",
                     "-reconnect_delay_max","8","-reconnect_max_retries","4",
                     "-rw_timeout",
                     "16000000",
                     "-protocol_whitelist",
-                    "https,tls,tcp,crypto,httpproxy",
-                ]
-            )
+                    "http,tcp" if self.local else "https,tls,tcp,crypto,httpproxy",
+                ])
             cmd = [
                 str(FF),
                 "-hide_banner",
@@ -369,16 +461,14 @@ class Capture:
                 "1",
                 "Live-%05d.mp4",
             ]
-            self.process = p = subprocess.Popen(
-                cmd,
-                cwd=self.folder,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=0x08000000,
-            )
-            threading.Thread(target=self.supervise,args=(p,),daemon=True).start()
-            self.status = "recording"
+            window = hls_window(url)
+            initial = None
+            if window:
+                first, lengths, ended = window
+                initial = first + (0 if ended else max(0,len(lengths)-3))
+            retries = 0
+            base_time = 0.0
+            p = self.start_process(cmd)
             started = time.monotonic()
             if self.chat:
                 self.chat.thread.start()
@@ -439,6 +529,54 @@ class Capture:
                         )
                     continue
                 if finished:
+                    self.reader.join()
+                    failed = self.network_failure or p.returncode != 0
+                    if failed and not self.stop_event.is_set() and elapsed < self.limit - .5:
+                        self.note(f"input interrupted at {elapsed:.2f}s")
+                        self.status = "reconnecting"
+                        restart = None
+                        while initial is not None and retries < 4:
+                            retries += 1
+                            if self.stop_event.wait(min(4,retries)):
+                                break
+                            window = hls_window(url)
+                            if not window:
+                                continue
+                            index, seek, gap = resume_position(initial,window,elapsed-base_time)
+                            if index >= len(window[1]):
+                                if window[2]:
+                                    break
+                                continue
+                            if gap:
+                                initial, base_time = window[0], elapsed
+                                self.note(f"gap before segment {j}")
+                                self.error = "segment"
+                            restart = cmd.copy()
+                            restart[restart.index("-t")+1] = str(self.limit-elapsed)
+                            at = restart.index("-i")
+                            # Input seeking on a live HLS stream can skip the selected
+                            # segment and freeze on the next keyframe. Trim only after
+                            # decoding. Ignore sub-frame and muxer padding on restart.
+                            seek = seek if seek > .25 else 0.0
+                            initial = window[0] + index
+                            base_time = elapsed - seek
+                            if window[2]:
+                                seek += sum(window[1][:index])
+                            else:
+                                restart[at:at] = ["-live_start_index",str(index)]
+                            if seek:
+                                pos = restart.index("-t")
+                                restart[pos:pos] = ["-ss",str(round(seek,3))]
+                            restart[-1:-1] = ["-segment_start_number",str(j)]
+                            break
+                        if restart and not self.stop_event.is_set():
+                            p.stdin.close()
+                            self.watcher.join()
+                            p = self.start_process(restart)
+                            self.note(f"resumed at segment {j}")
+                            continue
+                        if not self.stop_event.is_set():
+                            self.error = "connection"
                     if self.complete:
                         import broadcast
 

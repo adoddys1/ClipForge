@@ -1134,6 +1134,8 @@ function broadcastBox() {
     show(T('Прямой эфир', 'Live stream'), section(Array.from(streams, ([id, x]) => '<p>' + esc(x.path + ' · ' + x.state) + '</p><button class="on" data-stop="' + id + '">' + T('Остановить запись', 'Stop recording') + '</button>').join('') +
         '<p>' + T('Доступные трансляции Twitch, Kick, YouTube, VK, TikTok или HTTPS .m3u8. Записи останутся в папке экспорта.', 'Public Twitch, Kick, YouTube, VK, TikTok or HTTPS .m3u8. Recordings stay in your output folder.') + '</p>' +
         field('url', T('Ссылка на эфир', 'Stream URL'), '', 'url') +
+        button('probe9',T('Проверить без записи','Check without recording'),'on') +
+        '<p id="probeResult9" role="status"></p>' +
         duo(num('interval', T('Размер части, с', 'Segment, s'), 60, 15, 300) + num('minutes', T('Лимит, мин', 'Limit, min'), 60, 1, 720)) +
         monitorPanel() + '<details><summary>Twitch IRC · ' + T('чат', 'chat') + '</summary>' + field('login', 'Twitch login') + field('channel', T('Канал · авто из Twitch URL', 'Channel · auto from Twitch URL')) + field('ircKey', 'OAuth · chat:read', '', 'password', 'autocomplete="off"') + '</details>' + check('autoStream', T('Искать моменты после каждой части', 'Scan each completed segment'), false) + button('record', T('Начать запись', 'Start recording'), 'prime')) + button('folder', T('Открыть папку', 'Open folder')), 'live')
 }
@@ -1141,7 +1143,7 @@ async function pollStream(id) {
     try {
         let result = await api.stream_status(id),
             start = rows.length
-        streams.get(id).state = result.status + ' ' + result.chat
+        streams.get(id).state = liveLabel(result.error || result.status) + ' ' + result.chat
         if (addSession6(id, result)) {
             if (!start) await choose(0);
             else {
@@ -1149,9 +1151,12 @@ async function pollStream(id) {
                 transcript()
             }
         }
-        if (!busy) status(result.error === 'connection' ? T('Эфир недоступен или соединение прервано', 'Stream unavailable or interrupted') : result.error === 'scan' ? T('Записано без анализа', 'Recorded without analysis') : result.status === 'done' ? result.folder : result.status === 'recording' ? T('Идёт запись · ', 'Recording · ') + result.folder : T('Подключение…', 'Connecting…'))
-        if (result.error === 'assembly') status(T('Не получилось объединить. Части сохранены', 'Assembly failed. Segments kept'))
-        if (result.error === 'space') status(T('Мало места. Запись остановлена.', 'Recording stopped. Low disk space.'))
+        const message = liveLabel(result.error || result.status)
+        if (!busy || result.error) status(message + (result.folder ? ' · ' + result.folder : ''))
+        if (result.status === 'done' && result.error) {
+            historyLog.unshift(new Date().toLocaleTimeString() + ' · ' + message + ' · ' + result.folder)
+            historyLog.length = Math.min(historyLog.length,100)
+        }
         if (result.status === 'done') {
             streams.delete(id);
             stream = !!streams.size;
@@ -1868,6 +1873,8 @@ async function action(a) {
                 bg: a === 'loop'
             });
             break
+        case 'probe9':
+            return probeStream9()
         case 'styles8': {
             const pack = await api.style_pack()
             if (!pack.length) { $('notice').textContent = T('Нет доступных стилей на GitHub','No style pack on GitHub yet'); return }

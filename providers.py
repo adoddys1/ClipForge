@@ -42,9 +42,14 @@ def send(profile, key, path, data, mime="application/json"):
         with urllib.request.build_opener(NoRedirect()).open(req, timeout=160) as r:
             return json.loads(r.read(12 * 1024 * 1024))
     except urllib.error.HTTPError as e:
-        raise ValueError(
-            "Provider returned HTTP %d. Check endpoint, model, key and quota." % e.code
-        ) from None
+        detail = {
+            401: "Check API key / Проверьте ключ",
+            402: "Check balance or choose a free model / Проверьте баланс или выберите бесплатную модель",
+            403: "Model access denied / Нет доступа к модели",
+            404: "Check endpoint and model ID / Проверьте адрес и модель",
+            429: "Quota reached. Retry later / Лимит исчерпан. Повторите позже",
+        }.get(e.code, "Check model settings / Проверьте настройки модели")
+        raise ValueError(f"HTTP {e.code} · {detail}") from None
     except Exception:
         raise ValueError("Provider unavailable or invalid response.") from None
 

@@ -10,7 +10,7 @@ DIST=ROOT/"dist"
 PY=ROOT/".venv/Scripts/python.exe"
 LOG=ROOT/"manager.log"
 WEB="https://github.com/adoddys1/ClipForge"
-SOURCE="""LICENSE README.md Run.cmd Setup.ps1 acceleration.py advanced.py app.ico automation.js banner.py broadcast.py build.ps1 clipforge.py compositor.py connections.py discovery.py editor.css editor.html editor.js engine.py extensions.js finishing.py intelligence.py library6.py motion.py perception.py production.py providers.py requirements.txt rings.mp4 rings.py semantic.py settings.py sharing.py studio6.js test_app.py test_media.py test_v5.py test_v6.py release.py modelcheck.py storage.py weights_manifest.py test_v7.py test_v8.py styles.json manager.py requirements-lock.txt Manager.cmd NOTES.md .github/workflows/release.yml .gitignore MANAGER-RU.md test_manager.py""".split()+["motion/"+n+".mp4" for n in "cascade maze orbit petals pulse spiral weave".split()]
+SOURCE="""LICENSE README.md Run.cmd Setup.ps1 acceleration.py advanced.py app.ico automation.js banner.py broadcast.py build.ps1 clipforge.py compositor.py connections.py discovery.py editor.css editor.html editor.js engine.py extensions.js finishing.py intelligence.py library6.py motion.py perception.py production.py providers.py requirements.txt rings.mp4 rings.py semantic.py settings.py sharing.py studio6.js test_app.py test_media.py test_v5.py test_v6.py release.py modelcheck.py storage.py weights_manifest.py test_v7.py test_v8.py test_v9.py styles.json manager.py requirements-lock.txt Manager.cmd NOTES.md .github/workflows/release.yml .gitignore MANAGER-RU.md test_manager.py""".split()+["motion/"+n+".mp4" for n in "cascade maze orbit petals pulse spiral weave".split()]
 events=queue.Queue()
 
 

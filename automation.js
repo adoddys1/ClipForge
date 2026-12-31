@@ -50,6 +50,41 @@ function connectChat() {
         token: val('ircKey').replace(/^oauth:/i, '')
     }
 }
+function liveLabel(code) {
+    const labels = {
+        checking: T('Проверяю…','Checking…'),
+        online: T('Эфир доступен','Stream available'),
+        offline: T('Канал не в эфире','Channel offline'),
+        ended: T('Запись недоступна или эфир завершён. Попробуйте ссылку канала /live.','Recording unavailable or stream ended. Try the channel /live URL.'),
+        access: T('Доступ ограничен. Проверьте публичность эфира.','Access denied. Check stream visibility.'),
+        quota: T('Слишком много запросов. Повторите позже.','Rate limit reached. Try later.'),
+        invalid: T('Проверьте HTTPS-ссылку на эфир','Check the HTTPS stream URL'),
+        timeout: T('Сервис не ответил вовремя','Service timed out'),
+        connection: T('Не удалось подключиться или связь прервалась','Connection failed or lost'),
+        segment: T('Пропущен повреждённый фрагмент. См. capture.log','Damaged segment skipped. See capture.log'),
+        scan: T('Записано без анализа','Recorded without analysis'),
+        assembly: T('Не получилось объединить. Части сохранены','Assembly failed. Segments kept'),
+        space: T('Мало места. Запись остановлена.','Recording stopped. Low disk space.'),
+        scanning: T('Анализ записи…','Analyzing recording…'),
+        reconnecting: T('Восстанавливаю соединение…','Reconnecting…'),
+        connecting: T('Подключение…','Connecting…'),
+        recording: T('Идёт запись','Recording'),
+        done: T('Завершено','Finished')
+    }
+    return labels[code] || labels.connection
+}
+
+async function probeStream9() {
+    const field = $('url'), result = $('probeResult9'), url = field.value.trim()
+    if (!url) { field.focus(); return }
+    result.textContent = liveLabel('checking')
+    field.oninput = () => { result.textContent = '' }
+    let code
+    try { code = await api.stream_probe(url) }
+    catch { code = 'connection' }
+    if (result.isConnected && field.value.trim() === url) result.textContent = liveLabel(code)
+}
+
 async function watchChannel(c) {
     let entry = monitors.get(c.url)
     if (!c.enabled || entry?.busy || entry?.next > Date.now() || Array.from(streams.values()).some(x => x.url === c.url)) return
@@ -60,10 +95,10 @@ async function watchChannel(c) {
     monitors.set(c.url, entry)
     try {
         if (c.kind === 'feed') return await watchUploads(c, entry)
-        const active = await api.is_live(c.url)
+        const probe = await api.stream_probe(c.url)
         if (!c.enabled || !channels().includes(c)) return
-        entry.state = active ? T('В эфире', 'Online') : T('Ожидание', 'Waiting')
-        if (active) await launchStream(c, connectionTokens.get(c.url) || null, true)
+        entry.state = liveLabel(probe)
+        if (probe === 'online') await launchStream(c, connectionTokens.get(c.url) || null, true)
     } catch {
         entry.state = T('Нет доступа', 'Unavailable')
     } finally {
