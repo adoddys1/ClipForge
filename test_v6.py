@@ -137,6 +137,11 @@ class Release(unittest.TestCase):
             self.assertFalse(api.shelf()["drafts"])
 
     def test_cinema(self):
+        import perception
+        from contextlib import nullcontext
+        installed = bool(perception.paths()[1])
+        paths = nullcontext() if installed else patch("perception.paths", return_value=(None, "fixture"))
+        session = nullcontext() if installed else patch("perception.yunet")
         self.generate()
         opt = dict(
             self.opts(),
@@ -154,7 +159,7 @@ class Release(unittest.TestCase):
         )
         with patch(
             "perception.locate", side_effect=lambda *a: [(30, 130, 320), (40, 520, 320)]
-        ):
+        ), paths, session:
             c.render(opt, self.root / "final.mp4")
         import av
 
