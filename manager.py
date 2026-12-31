@@ -37,7 +37,9 @@ def sources():
 
 def log(s):
     events.put(s)
-    if not FROZEN and sys.stdout: print(s,flush=True)
+    if not FROZEN and sys.stdout:
+        try: print(s,flush=True)
+        except UnicodeEncodeError: print(ascii(s),flush=True)
     with LOG.open('a',encoding='utf8') as f:f.write(s+'\n')
 
 
