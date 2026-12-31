@@ -1,12 +1,16 @@
 # ClipForge
 
+[Windows release manager guide (Russian)](MANAGER-RU.md) · [Release notes](NOTES.md)
+
+Portable projects can include a sibling .json.media folder. Keep the two together. Verify and repair checks selected local weights against the pinned manifest. External model copies remain untouched. System settings let you choose whether to receive beta builds.
+
 A Windows editor for turning recordings, movies and live streams into short clips. Review the same project in Studio, Review and Text, then export MP4s for vertical, horizontal or square playback.
 
-**0.6 beta · Windows 10/11 x64 · English and Russian**
+**0.7 beta · Windows 10/11 x64 · English and Russian**
 
 ## Get started
 
-1. Download [ClipForge-0.6.exe](https://github.com/adoddys1/ClipForge/releases/download/v0.6.0-beta/ClipForge-0.6.exe). This is an unsigned portable program. It contains the Python runtime, FFmpeg and editor. You need [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+1. Download [ClipForge-0.7.exe](https://github.com/adoddys1/ClipForge/releases/download/v0.7.0-beta/ClipForge-0.7.exe). This is an unsigned portable program. It contains the Python runtime, FFmpeg and editor. You need [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 2. Run the EXE. The setup panel can install a per-user copy and Start menu shortcut. This step is optional. Choose the interface language, appearance, output folder and editing defaults. Changing languages takes effect after a restart. In Russian, select **Основное → Язык интерфейса → English → Готово**.
 3. Under **Models**, choose the local features you need. Click **Download missing models** if you want to install weights. Existing compatible models are detected. You can skip all downloads and use duration splitting, scene changes, imported SRT and volume peaks.
 4. Choose **Open → Open file**. An H.264 MP4 with AAC audio works best. For other codecs, use **Project → Audio track / convert**. Converting a movie can take time and disk space.
@@ -115,10 +119,10 @@ Install Python 3.12 x64 and WebView2. In a writable copy of the repository, run 
 
 # Rebuild the portable executable
 .\Setup.ps1 -Build
-.\.venv\Scripts\python.exe -m unittest -v test_app test_media test_v5 test_v6
+.\.venv\Scripts\python.exe -m unittest discover -v
 ~~~
 
-The original MP4 loops are tracked under motion/. Optional regeneration with motion.py requires Pillow and FFmpeg. The UI uses HTML, CSS and JavaScript with no frontend build chain. The desktop entry point is clipforge.py. The optional build creates dist/ClipForge-0.6.exe. Tests generate short synthetic clips, verify that completed segments arrive before capture ends, inspect exported pixels and mock external transfers.
+The original MP4 loops are tracked under motion/. Optional regeneration with motion.py requires Pillow and FFmpeg. The UI uses HTML, CSS and JavaScript with no frontend build chain. The desktop entry point is clipforge.py. The optional build creates dist/ClipForge-0.7.exe. Tests generate short synthetic clips, verify that completed segments arrive before capture ends, inspect exported pixels and mock external transfers.
 
 ## License and credits
 

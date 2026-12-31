@@ -1,3 +1,4 @@
+import storage,release
 """Desktop integrations and private recovery state."""
 
 import sys, os, time, threading, subprocess, ctypes, shutil, json, hashlib, re
@@ -95,9 +96,14 @@ def snapshot(data):
         )
         for k, v in files.items()
     }
-    tmp = dst.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), "utf8")
-    tmp.replace(dst)
+    if dst.exists() and slot=="recovery":
+        try:
+            old=storage.draft(dst)
+        except (ValueError,OSError):
+            pass
+        else:
+            library6.write(dst.with_suffix(".bak"),old)
+    settings.atomic(dst,json.dumps(data,ensure_ascii=False))
     return True
 
 
@@ -215,40 +221,7 @@ class Features(library6.Library):
                     pass
 
     def update_check(self, download=False):
-        with urllib.request.urlopen(
-            "https://api.github.com/repos/adoddys1/ClipForge/releases", timeout=12
-        ) as res:
-            releases = json.load(res)
-        for rel in releases:
-            m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-beta)?", rel["tag_name"])
-            if not m or tuple(map(int, m.groups())) <= (0, 6, 0):
-                continue
-            for a in rel["assets"]:
-                url = a["browser_download_url"]
-                if not re.fullmatch(
-                    r"ClipForge-[0-9.]+\.exe", a["name"]
-                ) or not url.startswith(
-                    "https://github.com/adoddys1/ClipForge/releases/download/"
-                ):
-                    continue
-                if not download:
-                    return rel["tag_name"]
-                folder = settings.ROOT / "updates"
-                folder.mkdir(exist_ok=True, parents=True)
-                dest = folder / a["name"]
-                part = dest.with_suffix(".tmp")
-                with urllib.request.urlopen(url, timeout=60) as r, part.open("wb") as f:
-                    shutil.copyfileobj(r, f)
-                with part.open("rb") as f:
-                    if (
-                        "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
-                        != a["digest"]
-                    ):
-                        raise ValueError("Update checksum mismatch")
-                part.replace(dest)
-                library6.write(folder / "ready.json", {"name": dest.name})
-                return str(dest)
-        return "0.6.0"
+        return release.check(download)
 
     def snapshot(self, data):
         with lock:
@@ -256,9 +229,9 @@ class Features(library6.Library):
 
     def resume(self, slot="recovery"):
         dst = library6.destination(slot)
-        if not dst.is_file():
+        data=storage.restore(dst)
+        if data is None:
             return None
-        data = json.loads(dst.read_text("utf8"))
         for key, s in data["files"].items():
             p = (
                 app.sources[app.rings]
@@ -283,10 +256,12 @@ class Features(library6.Library):
         with lock:
             dst = root / "recovery.json"
             protected = set()
-            for doc in root.glob("*.json"):
-                protected.update(
-                    json.loads(doc.read_text("utf8")).get("files", {}).values()
-                )
+            broken=False
+            for doc in [*root.glob("*.json"),*root.glob("*.bak")]:
+                try:
+                    protected.update(storage.draft(doc)["files"].values())
+                except (ValueError,OSError):
+                    broken=True
             total = 0
             if root.is_dir():
                 for p in root.iterdir():
@@ -298,7 +273,7 @@ class Features(library6.Library):
                     ):
                         continue
                     if (
-                        days in (0, 7, 30, 90)
+                        not broken and days in (0, 7, 30, 90)
                         and time.time() - p.stat().st_mtime > days * 86400
                     ):
                         p.unlink()
@@ -307,12 +282,12 @@ class Features(library6.Library):
             return {
                 "unused": round(total / 1048576, 1),
                 "free": round(shutil.disk_usage(app.cache).free / 2**30, 1),
-                "recovery": dst.is_file(),
+                "recovery": storage.restore(dst) is not None, "broken":broken,
             }
 
     def health(self, id):
         data = {
-            "version": "0.6",
+            "version": release.VERSION,
             **library6.diagnostics(),
             "FFmpeg": app.FF.is_file(),
             "Whisper": bool(engine.model_dir()),

@@ -20,11 +20,44 @@ def model_root():
     return ROOT / "models"
 
 
+def atomic(path,text,encoding="utf8"):
+    import tempfile
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        temp=Path(f.name)
+    try:
+        with temp.open("w",encoding=encoding) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def read():
     try:
-        return json.loads(PREF.read_text("utf8"))
-    except (ValueError, OSError):
+        raw=PREF.read_bytes()
+    except OSError:
         return {}
+    try:
+        data=json.loads(raw)
+        if not isinstance(data,dict):
+            raise ValueError()
+        cleaned=dict(data)
+        for k in ("advanced","features","defaults","layout4","profiles","presets","channels","studioPresets"):
+            if k in data and not isinstance(data[k],list if k in ("profiles","presets","channels") else dict):
+                cleaned.pop(k)
+        if cleaned==data:
+            return data
+    except (ValueError,UnicodeError):
+        cleaned={}
+    try:
+        with PREF.with_suffix(".invalid").open("xb") as backup:
+            backup.write(raw)
+    except OSError:
+        pass
+    return cleaned
 
 
 def save(data):
@@ -74,5 +107,4 @@ def save(data):
             }
         )
     ROOT.mkdir(exist_ok=True, parents=True)
-    PREF.with_suffix(".tmp").write_text(json.dumps(clean), "utf8")
-    PREF.with_suffix(".tmp").replace(PREF)
+    atomic(PREF,json.dumps(clean))

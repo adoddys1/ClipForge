@@ -13,10 +13,11 @@ guard = threading.RLock()
 
 
 def path(name):
+    import modelcheck
     for base in (perception.MODEL, perception.BASE / "Klipper" / "models"):
         folder = base / name
         if all(
-            (folder / f).is_file()
+            (modelcheck.valid(folder/f,name) if base==perception.MODEL else modelcheck.external(folder/f))
             for f in ("model.safetensors", "config.json", "tokenizer.json")
         ):
             return folder

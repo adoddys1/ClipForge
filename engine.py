@@ -19,8 +19,12 @@ lock = threading.Lock()
 
 
 def valid(folder):
+    import modelcheck
+    if folder in (small_path,settings.model_root()/"whisper-large-v3-turbo"):
+        name="small" if folder==small_path else "speech"
+        return all(modelcheck.valid(folder/f,name) for k,f in modelcheck.WEIGHTS if k==name)
     return all(
-        (folder / f).is_file() for f in ("model.bin", "config.json", "tokenizer.json")
+        modelcheck.external(folder/f) for f in ("model.bin", "config.json", "tokenizer.json")
     )
 
 

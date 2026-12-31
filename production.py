@@ -3,7 +3,7 @@
 import shutil, subprocess, threading, time, urllib.parse
 from pathlib import Path
 import tempfile, json, urllib.request, re
-import engine, perception
+import engine, perception, modelcheck
 
 FF = engine.ffmpeg
 VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".avi"}
@@ -62,14 +62,14 @@ def install(names, progress):
             folder.mkdir(exist_ok=True, parents=True)
             for j, f in enumerate(files):
                 dest = folder / f
-                if dest.exists():
+                if modelcheck.valid(dest,name,verify=True):
                     continue
                 remote = ("0_CLIPModel/" if name == "clip" else "") + f
                 tmp = dest.with_suffix(dest.suffix + ".part")
                 try:
                     with (
                         urllib.request.urlopen(
-                            f"https://huggingface.co/{repo}/resolve/{REVISIONS[name]}/{remote}",
+                            "https://huggingface.co/openai/clip-vit-base-patch32/resolve/3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json" if name=="clip" and f=="tokenizer.json" else f"https://huggingface.co/{repo}/resolve/{REVISIONS[name]}/{remote}",
                             timeout=80,
                         ) as r,
                         tmp.open("wb") as w,
@@ -85,6 +85,8 @@ def install(names, progress):
                         json.loads(tmp.read_text("utf8"))
                     elif tmp.stat().st_size < (1000 if f.endswith(".txt") else 200000):
                         raise ValueError("Incomplete weights")
+                    if not modelcheck.valid(tmp,name,f,True):
+                        raise ValueError(f"Checksum mismatch: {name}/{f}")
                     tmp.replace(dest)
                 finally:
                     tmp.unlink(missing_ok=True)
@@ -268,8 +270,32 @@ class Capture:
             try:
                 p.stdin.write(b"q\n")
                 p.stdin.flush()
-            except OSError:
+            except (OSError,ValueError):
                 pass
+
+    def note(self,reason):
+        try:
+            with (self.folder/"capture.log").open("a",encoding="utf8") as log:
+                print(time.strftime("%Y-%m-%d %H:%M:%S"),reason,file=log)
+        except OSError:
+            pass
+
+    def supervise(self,p):
+        while p.poll() is None:
+            try:
+                if shutil.disk_usage(self.folder).free<512*1024**2:
+                    self.error="space"
+                    self.note("low disk space")
+                    self.stop()
+            except OSError:
+                self.error="space"
+                self.stop()
+            if self.stop_event.wait(1):
+                try:
+                    p.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    p.terminate()
+                break
 
     def run(self):
         try:
@@ -281,6 +307,9 @@ class Capture:
                 ["-re"]
                 if self.local
                 else [
+                    "-reconnect","1","-reconnect_streamed","1",
+                    "-reconnect_on_network_error","1","-reconnect_on_http_error","5xx",
+                    "-reconnect_delay_max","8","-reconnect_max_retries","4",
                     "-rw_timeout",
                     "16000000",
                     "-protocol_whitelist",
@@ -329,6 +358,7 @@ class Capture:
                 stderr=subprocess.DEVNULL,
                 creationflags=0x08000000,
             )
+            threading.Thread(target=self.supervise,args=(p,),daemon=True).start()
             self.status = "recording"
             started = time.monotonic()
             if self.chat:
@@ -345,7 +375,9 @@ class Capture:
                     j += 1
                     try:
                         meta = inspect(file)
-                    except Exception:
+                    except Exception as exc:
+                        self.note(f"skip {file.name} {type(exc).__name__}")
+                        self.error=self.error or "segment"
                         continue
                     dur = meta["duration"]
                     if dur < 0.2:
@@ -372,7 +404,8 @@ class Capture:
                             self.pending.append((file, dur, options))
                             continue
                         hits = self.analyze(file, dur, options)
-                    except Exception:
+                    except Exception as exc:
+                        self.note(f"scan {file.name} {type(exc).__name__}")
                         self.error = "scan"
                         hits = []
                     with self.lock:
@@ -417,9 +450,11 @@ class Capture:
                         p.terminate()
                 time.sleep(0.25)
             if not self.stop_event.is_set() and (p.returncode or j == 0):
+                self.note(f"ffmpeg exit={p.returncode} segments={j}")
                 self.error = "connection"
             self.status = "done"
-        except Exception:
+        except Exception as exc:
+            self.note(type(exc).__name__)
             self.error = "connection"
             self.status = "done"
         finally:

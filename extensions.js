@@ -187,10 +187,10 @@ function initExtensions() {
     loadDelivery6();
     api.gallery().then(data => gallery6 = data)
     if (adv().updates) api.update_check(true).then(v => {
-        if (v !== '0.6.0') status(v)
+        if (v !== '__VERSION__') status(v)
     }).catch(() => {})
     api.cache_report(-1).then(x => {
-        if (x.recovery) status(T('Есть черновик · Studio+ → Восстановить', 'Draft available · Studio+ → Recover project'))
+        if(x.broken) status(T('Повреждён черновик. Очистка приостановлена','Damaged draft. Cleanup paused')); else if (x.recovery) status(T('Есть черновик · Studio+ → Восстановить', 'Draft available · Studio+ → Recover project'))
     })
 }
 
@@ -276,7 +276,7 @@ async function attach(kind) {
 async function systemBox() {
     let info = await api.cache_report(-1)
     show(T('Система', 'System'), section(hint(info.free + ' GB · ' + T('Свободно', 'Free') + ' / ' + info.unused + ' MB · ' + T('Неиспользуемые черновики', 'Unused drafts')) +
-        duo(check('notify', T('Уведомления Windows', 'Windows notifications'), adv().notify) + check('keepAwake', T('Запрет сна при экспорте', 'Keep awake on export'), adv().awake !== false) + check('updates', T('Обновлять при перезапуске', 'Update on restart'), adv().updates) + check('startup', T('Запускать с Windows', 'Start with Windows'), adv().startup)) +
+        duo(check('notify', T('Уведомления Windows', 'Windows notifications'), adv().notify) + check('keepAwake', T('Запрет сна при экспорте', 'Keep awake on export'), adv().awake !== false) + check('updates', T('Обновлять при перезапуске', 'Update on restart'), adv().updates) + check('betaUpdates',T('Получать бета-версии','Include beta versions'),adv().beta ?? __BETA__) + check('startup', T('Запускать с Windows', 'Start with Windows'), adv().startup)) +
         label(T('Очистка кеша перед анализом', 'Clean unused draft copies before analysis'), select('autoPurge6', {
             0: T('Вручную', 'Manually'),
             7: '7 d',
@@ -314,7 +314,7 @@ async function systemDone() {
         dub: val('dub'),
         notify: $('notify').checked,
         awake: $('keepAwake').checked,
-        updates: $('updates').checked,
+        updates: $('updates').checked, beta: $('betaUpdates').checked,
         startup: $('startup').checked
     })
     afterQueue = val('afterQueue')

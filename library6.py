@@ -54,43 +54,8 @@ def log_export(path):
 
 
 def install_update():
-    if not getattr(sys, "frozen", False):
-        return False
-    import urllib.request
-
-    folder = settings.ROOT / "updates"
-    pending = folder / "ready.json"
-    if not pending.is_file():
-        return False
-    record = read(pending, {})
-    filename = record.get("name", "")
-    version = re.fullmatch(r"ClipForge-(\d+)\.(\d+)\.exe", filename)
-    if not version or tuple(map(int, version.groups())) <= (0, 6):
-        return False
-    path = folder / filename
-    if not path.is_file() or path.is_symlink():
-        return False
-    with urllib.request.urlopen(
-        "https://api.github.com/repos/adoddys1/ClipForge/releases", timeout=6
-    ) as res:
-        releases = json.load(res)
-    with path.open("rb") as f:
-        digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
-    if not any(
-        a["name"] == filename and a.get("digest") == digest
-        for rel in releases
-        if not rel.get("draft")
-        for a in rel["assets"]
-    ):
-        raise ValueError("GitHub digest mismatch")
-    import subprocess
-
-    subprocess.Popen(
-        [str(path), "--install-update"],
-        env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
-    )
-    pending.unlink(missing_ok=True)
-    return True
+    import release
+    return release.install()
 
 
 def move_models(folder):
@@ -118,7 +83,8 @@ def move_models(folder):
     else:
         new.mkdir()
     if getattr(sys, "frozen", False):
-        exe = folder / "ClipForge-0.6.exe"
+        import release
+        exe = folder / release.EXE
         with Path(sys.executable).open("rb") as src, exe.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     write(settings.ROOT / "location.json", str(new))
@@ -173,7 +139,7 @@ class Library:
             root().glob("draft-*.json"), key=lambda f: -f.stat().st_mtime
         ):
             doc = read(file, {})
-            if doc:
+            if isinstance(doc,dict) and isinstance(doc.get("items"),list):
                 items.append(
                     [
                         file.stem,

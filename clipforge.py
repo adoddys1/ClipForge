@@ -1,3 +1,4 @@
+import storage,release
 import os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error, urllib.parse
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def home():
                 for f in ["editor.js", "automation.js", "extensions.js", "studio6.js"]
             ),
         )
-        .replace("__LOCALE__", lang)
+        .replace("__LOCALE__", lang).replace("__VERSION__",release.VERSION).replace("__CHANNEL__","Beta" if release.BETA else "").replace("__BETA__",str(release.BETA).lower())
         .replace("__RINGS__", rings)
     )
 
@@ -467,6 +468,10 @@ class Api(advanced.Features):
 
     def prepare(self, id, audio):
         src = sources[id]
+        tracks=production.inspect(src)["tracks"]
+        audio=int(audio)
+        if audio<0 or audio>=max(1,len(tracks)):
+            raise ValueError("Нет такой аудиодорожки / Invalid audio track")
         target = cache / (secrets.token_hex(12) + ".mp4")
         args = [
             "-i",
@@ -474,7 +479,7 @@ class Api(advanced.Features):
             "-map",
             "0:v:0",
             "-map",
-            f"0:a:{int(audio)}?",
+            f"0:a:{audio}" if tracks else "0:a:0?",
             "-c:v",
             "libx264",
             "-preset",
@@ -541,7 +546,7 @@ class Api(advanced.Features):
     def install_app(self):
         if not getattr(sys, "frozen", False):
             raise ValueError("EXE only")
-        dest = settings.ROOT / "ClipForge-0.6.exe"
+        dest = settings.ROOT / release.EXE
         dest.parent.mkdir(exist_ok=True, parents=True)
         if dest.resolve() != Path(sys.executable).resolve():
             shutil.copyfile(sys.executable, dest)
@@ -566,6 +571,11 @@ class Api(advanced.Features):
     def save_project(self, project):
         target = choose("ClipForge.json")
         if target:
+            stored={}
+            def keep(path):
+                if path not in stored:
+                    stored[path]=storage.persist(path,target,cache,project.get("portable",False))
+                return stored[path]
             payload = dict(
                 version=1,
                 items=project["items"],
@@ -579,23 +589,17 @@ class Api(advanced.Features):
                 for kind in ["promo", "logo", "fontId"]:
                     key = style.get(kind)
                     if key and key in sources:
-                        payload["files"][key] = str(sources[key])
+                        payload["files"][key] = keep(sources[key])
             if project.get("background") and project["background"] != rings:
-                if sources[project["background"]].is_relative_to(cache):
-                    raise ValueError(
-                        "Use Studio+ > Save draft for generated backgrounds"
-                    )
                 source_bg = sources[project["background"]]
                 if source_bg.parent == ROOT / "motion":
                     payload["motion"] = source_bg.stem
                 else:
-                    payload["background"] = str(source_bg)
+                    payload["background"] = keep(source_bg)
             for item in payload["items"]:
                 source = sources[item["id"]]
-                if source.is_relative_to(cache):
-                    raise ValueError("Save the video locally before saving a project")
-                item["path"] = str(source)
-            target.write_text(json.dumps(payload, ensure_ascii=False), "utf8")
+                item["path"] = keep(source)
+            settings.atomic(target,json.dumps(payload,ensure_ascii=False))
             return str(target)
 
     def load_project(self):
@@ -607,16 +611,15 @@ class Api(advanced.Features):
         data = json.loads(Path(choice[0]).read_text("utf8"))
         if data.get("version") != 1:
             raise ValueError("Invalid project")
+        located={}
+        def locate(value,allowed):
+            if value not in located:
+                located[value]=storage.locate(value,Path(choice[0]),window,webview.FileDialog.OPEN,allowed)
+            if located[value].suffix.lower() not in allowed:
+                raise ValueError("Wrong media type")
+            return located[value]
         if data.get("background"):
-            p = Path(data["background"])
-            if (
-                not p.is_absolute()
-                or p.drive.startswith(chr(92))
-                or p.suffix.lower() not in production.VIDEO
-                or not p.is_file()
-            ):
-                raise ValueError("Missing background")
-            data["background"] = add(p)
+            data["background"]=add(locate(data["background"],production.VIDEO))
         if data.get("motion") in motions:
             data["background"] = motions[data["motion"]]
         attachments = {}
@@ -630,27 +633,13 @@ class Api(advanced.Features):
                     if kind == "fontId"
                     else {".jpg", ".png", ".jpeg", ".gif"} | production.VIDEO
                 )
-                path = Path(data.get("files", {}).get(key, ""))
-                if (
-                    not path.is_absolute()
-                    or path.drive.startswith(chr(92))
-                    or path.suffix.lower() not in allowed
-                    or not path.is_file()
-                ):
-                    raise ValueError("Missing attachment")
+                path=locate(data.get("files",{}).get(key,""),allowed)
                 if key not in attachments:
                     attachments[key] = add(path)
                 style[kind] = attachments[key]
         mapping = {}
         for item in data["items"]:
-            path = Path(item.pop("path"))
-            if (
-                not path.is_absolute()
-                or path.drive.startswith(chr(92))
-                or path.suffix.lower() not in production.VIDEO
-                or not path.is_file()
-            ):
-                raise ValueError("Missing local source")
+            path=locate(item.pop("path"),production.VIDEO)
             if item["id"] not in mapping:
                 mapping[item["id"]] = add(path)
             item["id"] = mapping[item["id"]]
@@ -830,11 +819,24 @@ class Api(advanced.Features):
     def save_srt(self, text):
         target = choose("ClipForge.srt")
         if target:
-            target.write_text(text, encoding="utf-8-sig")
+            settings.atomic(target,text,"utf-8-sig")
             return str(target)
 
 
 if __name__ == "__main__":
+    if "--smoke-test" in sys.argv:
+        try:
+            if release.VERSION not in home() or not all(sources[k].is_file() for k in motions.values()):
+                raise ValueError("Missing resources")
+            sample=dict(id=rings,quality="720",shape="v",start=0,end=1,split=55,fit="cover",bg=motions["orbit"],title="",subs=[],size=6,color="#ffdd00",font="Arial",stroke=4,y=75)
+            render(sample,cache/"smoke.mp4")
+            if production.inspect(cache/"smoke.mp4")["height"]!=1280:
+                raise ValueError("Wrong render")
+        except Exception:
+            import traceback
+            Path("smoke-error.log").write_text(traceback.format_exc(),encoding="utf8")
+            sys.exit(1)
+        sys.exit(0)
     if "--self-test" in sys.argv:
         import traceback
 
@@ -903,6 +905,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--install-update" in sys.argv and getattr(sys, "frozen", False):
         Api().install_app()
+        (settings.ROOT/"updates"/"ready.json").unlink(missing_ok=True)
     elif settings.read().get("advanced", {}).get("updates"):
         try:
             if library6.install_update():
@@ -912,7 +915,7 @@ if __name__ == "__main__":
     webview.settings["ALLOW_FILE_URLS"] = False
     maximized = threading.Event()
     window = webview.create_window(
-        "ClipForge 0.6",
+        "ClipForge "+release.VERSION,
         app,
         frameless=True,
         easy_drag=False,

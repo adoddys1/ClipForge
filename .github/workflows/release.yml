@@ -1,0 +1,69 @@
+name: ClipForge Release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[draft] '))
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked dependencies
+        run: ./Setup.ps1
+      - name: Run tests and package both apps
+        run: .venv/Scripts/python.exe manager.py --build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/ClipForge-*.exe
+            dist/SHA256SUMS.txt
+            dist/metadata.txt
+            NOTES.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs
+          path: |
+            buildlog.txt
+            manager.log
+            smoke-error.log
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: Create unpublished draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          read -r tag exe < metadata.txt
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta)?$ ]]
+          [[ "$exe" =~ ^ClipForge-[0-9.]+\.exe$ ]]
+          sha256sum -c SHA256SUMS.txt
+          flags=()
+          if [[ "$tag" == *-beta ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" "$exe" ClipForge-Manager.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft "${flags[@]}" --title "ClipForge $tag" --notes-file ../NOTES.md
+

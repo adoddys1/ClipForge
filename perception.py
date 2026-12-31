@@ -17,11 +17,12 @@ FACE = "face_detection_yunet_2023mar.onnx"
 
 
 def paths():
+    import modelcheck
     ast = next(
         (
             x
             for x in (MODEL / "ast", BASE / "Klipper/models/ast")
-            if (x / "model.safetensors").is_file() and (x / "config.json").is_file()
+            if (all(modelcheck.valid(x/f,"ast") for k,f in modelcheck.WEIGHTS if k=="ast") if x==MODEL/"ast" else all(modelcheck.external(x/f) for f in ("model.safetensors","config.json")))
         ),
         None,
     )
@@ -33,7 +34,7 @@ def paths():
                 BASE / "Klipper/models" / FACE,
                 Path.home() / "Downloads/Клиппер/app/models" / FACE,
             )
-            if x.is_file()
+            if (modelcheck.valid(x,"face") if x.parent==MODEL else modelcheck.external(x))
         ),
         None,
     )

@@ -1258,7 +1258,7 @@ function settingsBox(page = 'base') {
             ast: 'AST · ' + T('звуки', 'sounds') + ' ~350 MB',
             face: 'YuNet · ' + T('лица', 'faces') + ' ~230 KB'
         }).map(([k, n]) => check('use' + k, n + (config[k] ? ' ✓' : ' ↓'), prefs.features[k])).join('') +
-        '<small>' + T('Уже установленные модели используются с диска. Новые загружаются с Hugging Face только по кнопке.', 'Installed models are reused. New weights are fetched from Hugging Face on request.') + '</small>' + button('downloadModels', T('Скачать недостающие', 'Download missing models'), 'on') + button('model', T('Выбрать папку Whisper', 'Select Whisper directory')) + button('release', T('Освободить память', 'Free memory')))
+        '<small>' + T('Уже установленные модели используются с диска. Новые загружаются с Hugging Face только по кнопке.', 'Installed models are reused. New weights are fetched from Hugging Face on request.') + '</small>' + button('downloadModels', T('Скачать недостающие', 'Download missing models'), 'on') + button('repairModels',T('Проверить и восстановить','Verify and repair')) + button('model', T('Выбрать папку Whisper', 'Select Whisper directory')) + button('release', T('Освободить память', 'Free memory')))
     if (page === 'providers') {
         const p = profile() || {
             name: 'OpenAI',
@@ -1462,6 +1462,7 @@ async function action(a) {
             if (rows.length) {
                 rememberStyle();
                 let p = await api.save_project({
+                    portable:confirm(T('Скопировать все материалы рядом с проектом? Отмена — только временные файлы.','Copy all media beside the project? Cancel copies temporary files only.')),
                     items: rows,
                     cues,
                     options: state,
@@ -1605,10 +1606,12 @@ async function action(a) {
             settingsBox();
             break
         }
+        case 'repairModels':
         case 'downloadModels': {
+            if(a==='repairModels'&&!confirm(T('Проверить выбранные модели ClipForge и скачать недостающие файлы? Внешние модели не изменятся. До 3,6 ГБ.','Verify and download selected ClipForge weights? External files stay unchanged. Up to 3.6 GB.'))) break;
             collect();
             await save();
-            let names = ['speech', 'ast', 'face', 'clip', 'e5', 'small'].filter(k => prefs.features[k] && !config[k] && !(k === 'speech' && prefs.features.small))
+            let names = ['speech', 'ast', 'face', 'clip', 'e5', 'small'].filter(k => prefs.features[k] && (a==='repairModels'||!config[k]) && !(k === 'speech' && prefs.features.small))
             if (!names.length) {
                 $('notice').textContent = T('Все выбранные модели доступны', 'Selected models available');
                 break
