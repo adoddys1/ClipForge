@@ -6,6 +6,13 @@ import perception, production
 
 
 def font_name(path):
+    try:
+        return _font_name(path)
+    except (struct.error, UnicodeError) as error:
+        raise ValueError("Unsupported font data") from error
+
+
+def _font_name(path):
     with path.open("rb") as f:
         f.seek(4)
         count = struct.unpack(">H", f.read(2))[0]

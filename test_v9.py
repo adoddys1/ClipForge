@@ -132,6 +132,8 @@ class Preview9(unittest.TestCase):
                 with patch.object(session,"start_process",side_effect=start), patch.object(session.stop_event,"wait",return_value=False), patch("production.inspect",return_value={"duration":elapsed}), patch("production.hls_window",side_effect=[(10,[4,4],False),(10,[4,4,4,4],False)]):
                     session.run()
                 self.assertEqual(len(cmds),2)
+                for cmd in cmds:
+                    self.assertEqual(cmd[cmd.index("-reconnect_streamed")+1], "0")
                 retry = cmds[1]
                 self.assertEqual(retry[retry.index("-live_start_index")+1],"2")
                 self.assertEqual(retry[retry.index("-segment_start_number")+1],"1")

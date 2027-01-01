@@ -185,8 +185,12 @@ function error(e) {
 }
 
 function analysisStep(n, total) {
-    $('progress').firstChild.style.width = Math.max(2, Math.min(99, 100 * n / Math.max(1, total))) + '%';
-    if (busy) status(busy + ' · ' + Math.floor(100 * n / Math.max(1, total)) + '%')
+    if (!busy || !(total > 0) || !Number.isFinite(n)) return
+    const bar = $('progress').firstChild
+    const percent = Math.max(parseFloat(bar.style.width) || 0, Math.min(99, 100 * n / total))
+    bar.classList.remove('pending')
+    bar.style.width = percent + '%'
+    status(busy + ' · ' + Math.floor(percent) + '%')
 }
 async function run(title, fn) {
     if (busy) return
@@ -197,13 +201,9 @@ async function run(title, fn) {
     status(title);
     body.classList.add('busy');
     clearTimeout(progressTimer);
-    analysisStep(1, 100)
-    let p = 1,
-        t = setInterval(() => {
-            let bar = $('progress').firstChild;
-            p = Math.max(p, parseFloat(bar.style.width) || 0);
-            if (p < 88) bar.style.width = (p += (89 - p) * .014) + '%'
-        }, 280)
+    const bar = $('progress').firstChild
+    bar.style.width = '0%'
+    bar.classList.add('pending')
     try {
         await fn();
         if (statusText.startsWith(title)) status(T('Готово', 'Ready'));
@@ -214,8 +214,8 @@ async function run(title, fn) {
         busy = false;
         api.protect_sleep(false)
         body.classList.remove('busy');
-        clearInterval(t);
-        progressTimer = setTimeout(() => $('progress').firstChild.style.width = '0', 700)
+        bar.classList.remove('pending')
+        progressTimer = setTimeout(() => bar.style.width = '0', 700)
     }
 }
 let saving = Promise.resolve()

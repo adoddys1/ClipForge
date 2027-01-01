@@ -291,6 +291,13 @@ def refine(path, start, end, o, lines, results):
     return [[a, b, f"{reason} · {score}/10"] for a, b, reason, score in rated]
 
 
+def stage_progress(report, index, count):
+    """Map progress within one stage to the same units across the whole job."""
+    if not report or count == 1:
+        return report
+    return lambda done, total: report(index * total + done, count * total)
+
+
 def category(path, start, end, o, lines):
     import semantic
 
@@ -300,14 +307,18 @@ def category(path, start, end, o, lines):
     if not (visual or speech):
         raise ValueError("Enable CLIP or E5 with captions")
     hits = []
-    for mode, query, enabled in (("e5", text, speech), ("clip", pic, visual)):
-        if not enabled:
-            continue
+    stages = []
+    if speech:
+        stages.append(("e5", text))
+    if visual:
+        stages.append(("clip", pic))
+    for index, (mode, query) in enumerate(stages):
+        progress = stage_progress(o.get("progress"), index, len(stages))
         found = semantic.rank(
             path,
             start,
             end,
-            {**o, "mode": mode, "keywords": query},
+            {**o, "mode": mode, "keywords": query, "progress": progress},
             [l[:3] for l in lines],
         )
         for i, (s, e, label) in enumerate(found):

@@ -166,6 +166,7 @@ async function process6(plan) {
                 let hits = await api.detect(id, a, b, {
                     ...f,
                     ...extra,
+                    batch: [n - tasks.length, n],
                     exclude: avoid
                 }, cues[id] || [])
                 for (let [s, e, r] of hits) {

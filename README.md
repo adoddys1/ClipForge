@@ -26,7 +26,7 @@ A Windows editor for turning recordings, movies and live streams into short clip
 
 ## Get started
 
-1. Download the versioned editor EXE from [GitHub Releases](https://github.com/adoddys1/ClipForge/releases) (for 1.0, choose ClipForge-1.0.0.exe). This is an unsigned portable program. It contains the Python runtime, FFmpeg and editor. You need [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+1. Download the versioned editor EXE from [GitHub Releases](https://github.com/adoddys1/ClipForge/releases) (for 1.0.1, choose ClipForge-1.0.1.exe). This is an unsigned portable program. It contains the Python runtime, FFmpeg and editor. You need [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 2. Run the EXE. The setup panel can install a per-user copy and Start menu shortcut. This step is optional. Choose the interface language, appearance, output folder and editing defaults. Changing languages takes effect after a restart. In Russian, select **Основное → Язык интерфейса → English → Готово**.
 3. Under **Models**, choose the local features you need. Click **Download missing models** if you want to install weights. Existing compatible models are detected. You can skip all downloads and use duration splitting, scene changes, imported SRT and volume peaks.
 4. Choose **Open → Open file**. An H.264 MP4 with AAC audio works best. For other codecs, use **Project → Audio track / convert**. Converting a movie can take time and disk space.

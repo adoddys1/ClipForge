@@ -1,5 +1,5 @@
 import storage,release
-import os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error, urllib.parse
+import math, os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error, urllib.parse
 from pathlib import Path
 
 os.environ["OPENBLAS_NUM_THREADS"] = "4"
@@ -381,6 +381,14 @@ def download(url, limits=None):
         raise ValueError("Use an HTTPS link to YouTube, TikTok, Twitch, Kick or VK.")
     import yt_dlp
 
+    if limits is not None:
+        try:
+            a, b = map(float, limits)
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("Check timestamps") from None
+        if not (0 <= a < b and math.isfinite(b)):
+            raise ValueError("Check timestamps")
+
     folder = Path(tempfile.mkdtemp(dir=cache))
     opts = {
         "outtmpl": str(folder / "source.%(ext)s"),
@@ -395,10 +403,7 @@ def download(url, limits=None):
         "match_filter": lambda info, **kw: "live" if info.get("is_live") else None,
     }
     try:
-        if limits:
-            a, b = map(float, limits)
-            if not 0 <= a < b:
-                raise ValueError("Check timestamps")
+        if limits is not None:
             from yt_dlp.utils import download_range_func
 
             opts["download_ranges"] = download_range_func(None, [(a, b)])
@@ -409,6 +414,7 @@ def download(url, limits=None):
                 return [add(p), info.get("title", "Video")]
     except Exception:
         pass
+    shutil.rmtree(folder, ignore_errors=True)
     raise ValueError("Cannot fetch the recording. Try a local file instead.")
 
 
@@ -568,11 +574,15 @@ class Api(advanced.Features):
         dest = settings.ROOT / release.EXE
         dest.parent.mkdir(exist_ok=True, parents=True)
         if dest.resolve() != Path(sys.executable).resolve():
-            shutil.copyfile(sys.executable, dest)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as stage:
+                staged = Path(stage) / dest.name
+                shutil.copyfile(sys.executable, staged)
+                staged.replace(dest)
         menu = (
             Path(os.environ["APPDATA"])
             / "Microsoft/Windows/Start Menu/Programs/ClipForge.lnk"
         )
+        menu.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [
                 "powershell.exe",
@@ -585,6 +595,7 @@ class Api(advanced.Features):
             check=True,
             creationflags=0x08000000,
         )
+        advanced.refresh_startup(dest)
         return str(dest)
 
     def save_project(self, project):
@@ -725,8 +736,11 @@ class Api(advanced.Features):
         return engine.transcribe(sources[id], start, end, lang)
 
     def detect(self, id, start, end, options, cues):
-        options["progress"] = lambda n, total: window.evaluate_js(
-            f"analysisStep({int(n)},{int(total)})"
+        from intelligence import stage_progress
+        index, count = options.pop("batch", (0, 1))
+        options["progress"] = stage_progress(
+            lambda n, total: window.evaluate_js(f"analysisStep({int(n)},{int(total)})"),
+            int(index), int(count)
         )
         try:
             return discovery.find(sources[id], start, end, options, cues)
@@ -782,9 +796,10 @@ class Api(advanced.Features):
         if path.suffix.lower() not in production.VIDEO:
             raise ValueError("Invalid video format")
         dest = folder / (key + path.suffix)
-        with path.open("rb") as src, dest.with_suffix(".partial").open("wb") as dst:
-            shutil.copyfileobj(src, dst)
-        dest.with_suffix(".partial").rename(dest)
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            staged = Path(temp) / dest.name
+            shutil.copyfile(path, staged)
+            staged.rename(dest)
         sources[ident] = dest
         return [ident, name]
 
@@ -847,6 +862,9 @@ if __name__ == "__main__":
         try:
             if release.VERSION not in home() or not all(sources[k].is_file() for k in motions.values()):
                 raise ValueError("Missing resources")
+            hits = Api().detect(rings, 0, 2, dict(mode="count", seconds=1, limit=2, batch=[0, 2]), [])
+            if [r[:2] for r in hits] != [[0, 1], [1, 2]]:
+                raise ValueError("Clip search failed")
             sample=dict(id=rings,quality="720",shape="v",start=0,end=1,split=55,fit="cover",bg=motions["orbit"],title="",subs=[],size=6,color="#ffdd00",font="Arial",stroke=4,y=75)
             render(sample,cache/"smoke.mp4")
             if production.inspect(cache/"smoke.mp4")["height"]!=1280:

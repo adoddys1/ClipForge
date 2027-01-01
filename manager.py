@@ -1,5 +1,5 @@
 """ClipForge Manager. Local build, verification and explicit GitHub handoff."""
-import hashlib, json, os, queue, re, shutil, subprocess, sys, threading, webbrowser
+import hashlib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, webbrowser
 from pathlib import Path
 
 FROZEN=getattr(sys,'frozen',False)
@@ -10,7 +10,7 @@ DIST=ROOT/"dist"
 PY=ROOT/".venv/Scripts/python.exe"
 LOG=ROOT/"manager.log"
 WEB="https://github.com/adoddys1/ClipForge"
-SOURCE="""LICENSE README.md Run.cmd Setup.ps1 acceleration.py advanced.py app.ico automation.js banner.py broadcast.py build.ps1 clipforge.py compositor.py connections.py discovery.py editor.css editor.html editor.js engine.py extensions.js finishing.py intelligence.py library6.py motion.py perception.py production.py providers.py requirements.txt rings.mp4 rings.py semantic.py settings.py sharing.py studio6.js test_app.py test_media.py test_v5.py test_v6.py release.py modelcheck.py storage.py weights_manifest.py test_v7.py test_v8.py test_v9.py styles.json manager.py requirements-lock.txt Manager.cmd NOTES.md .github/workflows/release.yml .gitignore MANAGER-RU.md test_manager.py""".split()+["motion/"+n+".mp4" for n in "cascade maze orbit petals pulse spiral weave".split()]
+SOURCE="""LICENSE README.md Run.cmd Setup.ps1 acceleration.py advanced.py app.ico automation.js banner.py broadcast.py build.ps1 clipforge.py compositor.py connections.py discovery.py editor.css editor.html editor.js engine.py extensions.js finishing.py intelligence.py library6.py motion.py perception.py production.py providers.py requirements.txt rings.mp4 rings.py semantic.py settings.py sharing.py studio6.js test_app.py test_media.py test_v5.py test_v6.py release.py modelcheck.py storage.py weights_manifest.py test_v7.py test_v8.py test_v9.py test_patch.py styles.json manager.py requirements-lock.txt Manager.cmd NOTES.md .github/workflows/release.yml .gitignore MANAGER-RU.md test_manager.py""".split()+["motion/"+n+".mp4" for n in "cascade maze orbit petals pulse spiral weave".split()]
 events=queue.Queue()
 
 
@@ -65,11 +65,19 @@ def setup():
         shutil.copyfile(ff,ROOT/"ffmpeg.exe")
 
 
+def freeze(*args):
+    # Never reuse Python bytecode collected by an interrupted or rejected build.
+    work = ROOT / "build"
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work, prefix="package-") as fresh:
+        run(PY, "-m", "PyInstaller", "--workpath", fresh, *args)
+
+
 def package():
     libs=run(PY,"-c","import av,pathlib;print(pathlib.Path(av.__file__).resolve().parent.parent/'av.libs')")
     args = ['--noconfirm', '--onefile', '--windowed', '--name', '$exe', '--icon', 'app.ico', '--add-data', 'editor.html:.', '--add-data', 'editor.css:.', '--add-data', 'editor.js:.', '--add-data', 'automation.js:.', '--add-data', 'extensions.js:.', '--add-data', 'studio6.js:.', '--add-data', 'rings.mp4:.', '--add-data', 'motion:motion', '--add-binary', 'ffmpeg.exe:.', '--hidden-import', 'webview.platforms.edgechromium', '--hidden-import', 'webview.platforms.winforms', '--hidden-import', 'clr', '--hidden-import', 'pythonnet', '--collect-all', 'pythonnet', '--collect-all', 'clr_loader', '--exclude-module', 'tkinter', '--exclude-module', 'PyQt6', '--collect-all', 'ctranslate2', '--collect-data', 'faster_whisper', '--collect-all', 'av', '--add-binary', '$avlibs/*.dll:av.libs', '--collect-binaries', 'onnxruntime', '--copy-metadata', 'faster-whisper', '--collect-submodules', 'onnxruntime.capi', '--exclude-module', 'torch', '--exclude-module', 'tensorflow', '--exclude-module', 'transformers', '--exclude-module', 'matplotlib', '--exclude-module', 'PySide6', '--exclude-module', 'gi', '--exclude-module', 'qtpy', 'clipforge.py']
     args=[a.replace("$avlibs",libs).replace("$exe",identity()[1][:-4]) for a in args]
-    run(PY,"-m","PyInstaller",*args)
+    freeze(*args)
 
 
 def test():
@@ -89,7 +97,8 @@ def test():
 def verify():
     try:
         receipt=json.loads((DIST/'verified.json').read_text('utf8'))
-        if not isinstance(receipt,dict) or not all(k in receipt for k in ('tag','source','exe')):
+        if (not isinstance(receipt, dict) or not isinstance(receipt.get("exe"), dict)
+                or not isinstance(receipt.get("source"), dict) or not isinstance(receipt.get("tag"), str)):
             raise ValueError()
     except (OSError,ValueError):
         raise ValueError("Нет проверенной сборки. Нажмите «1 Проверить и собрать».") from None
@@ -113,7 +122,7 @@ def build():
     # Keep the running manager outside dist during the rebuild.
     if FROZEN and Path(sys.executable).parent==DIST:
         raise RuntimeError("Запустите Manager.cmd из исходников.")
-    run(PY,"-m","PyInstaller","--noconfirm","--onefile","--windowed","--icon","app.ico","--name","ClipForge-Manager","manager.py")
+    freeze("--noconfirm","--onefile","--windowed","--icon","app.ico","--name","ClipForge-Manager","manager.py")
     run(DIST/"ClipForge-Manager.exe","--smoke-test",timeout=120)
     if before!=sources():raise ValueError("Код изменился во время сборки. Повторите.")
     hashes={f:digest(DIST/f) for f in (name,"ClipForge-Manager.exe")}

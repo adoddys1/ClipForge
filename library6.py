@@ -41,13 +41,20 @@ def fingerprint(path):
     return digest.hexdigest()
 
 
+def export_history():
+    entries = read(settings.ROOT / "exports.json", [])
+    if not isinstance(entries, list):
+        return []
+    return [p for p in entries if isinstance(p, str) and p.lower().endswith(".mp4") and "\x00" not in p]
+
+
 def log_export(path):
     try:
         file = settings.ROOT / "exports.json"
         with mutex:
             write(
                 file,
-                ([str(path)] + [p for p in read(file, []) if p != str(path)])[:150],
+                ([str(path)] + [p for p in export_history() if p != str(path)])[:150],
             )
     except OSError:
         pass
@@ -153,11 +160,7 @@ class Library:
                         int(file.stat().st_mtime),
                     ]
                 )
-        exports = [
-            p
-            for p in read(settings.ROOT / "exports.json", [])
-            if Path(p).suffix.lower() == ".mp4" and Path(p).is_file()
-        ]
+        exports = [p for p in export_history() if Path(p).is_file()]
         return dict(
             drafts=items,
             exports=exports,
@@ -188,7 +191,8 @@ class Library:
 
         name = connections.check("telegram", token)
         nonce = secrets.token_urlsafe(16)
-        webbrowser.open("https://t.me/" + name + "?start=" + nonce)
+        if not webbrowser.open("https://t.me/" + name + "?start=" + nonce):
+            raise ValueError("Cannot open Telegram. Check your default browser or enter the chat ID manually.")
         for _ in range(25):
             time.sleep(2)
             _, body = sharing.request(

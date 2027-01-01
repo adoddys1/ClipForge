@@ -63,6 +63,7 @@ def install(names, progress):
             for j, f in enumerate(files):
                 dest = folder / f
                 if modelcheck.valid(dest,name,verify=True):
+                    progress(i, j, len(files), 1, 1)
                     continue
                 remote = ("0_CLIPModel/" if name == "clip" else "") + f
                 tmp = dest.with_suffix(dest.suffix + ".part")
@@ -75,10 +76,12 @@ def install(names, progress):
                         tmp.open("wb") as w,
                     ):
                         total = int(r.headers.get("Content-Length", 0))
+                        reported = 0
                         while blob := r.read(1024 * 1024):
                             w.write(blob)
-                            if w.tell() % (8 * 1024 * 1024) == 0:
-                                progress(i, j, len(files), w.tell(), total)
+                            if reported + 8 * 1024 * 1024 <= w.tell() < total:
+                                reported = w.tell()
+                                progress(i, j, len(files), reported, total)
                     if total and tmp.stat().st_size != total:
                         raise ValueError("Incomplete download")
                     if f.endswith(".json"):
@@ -88,6 +91,7 @@ def install(names, progress):
                     if not modelcheck.valid(tmp,name,f,True):
                         raise ValueError(f"Checksum mismatch: {name}/{f}")
                     tmp.replace(dest)
+                    progress(i, j, len(files), 1, 1)
                 finally:
                     tmp.unlink(missing_ok=True)
     finally:
@@ -417,7 +421,10 @@ class Capture:
             args = ["-re"] if self.local else []
             if not self.local or url.startswith(("https://", "http://")):
                 args.extend([
-                    "-reconnect","1","-reconnect_streamed","1",
+                    # HLS playlists without Content-Length end at a normal socket close.
+                    # Retrying that EOF indefinitely prevents the demuxer reading the list.
+                    "-reconnect","1","-reconnect_streamed",
+                    "0" if urllib.parse.urlsplit(url).path.lower().endswith(".m3u8") else "1",
                     "-reconnect_on_network_error","1","-reconnect_on_http_error","5xx",
                     "-reconnect_delay_max","8","-reconnect_max_retries","4",
                     "-rw_timeout",
@@ -532,7 +539,7 @@ class Capture:
                     self.reader.join()
                     failed = self.network_failure or p.returncode != 0
                     if failed and not self.stop_event.is_set() and elapsed < self.limit - .5:
-                        self.note(f"input interrupted at {elapsed:.2f}s")
+                        self.note(f"checking input at {elapsed:.2f}s")
                         self.status = "reconnecting"
                         restart = None
                         while initial is not None and retries < 4:
@@ -545,6 +552,11 @@ class Capture:
                             index, seek, gap = resume_position(initial,window,elapsed-base_time)
                             if index >= len(window[1]):
                                 if window[2]:
+                                    # A closed HTTP response can produce a network warning
+                                    # even though FFmpeg consumed the entire final playlist.
+                                    if j and not p.returncode and not gap:
+                                        failed = False
+                                        self.note("final playlist complete")
                                     break
                                 continue
                             if gap:
@@ -575,7 +587,7 @@ class Capture:
                             p = self.start_process(restart)
                             self.note(f"resumed at segment {j}")
                             continue
-                        if not self.stop_event.is_set():
+                        if failed and not self.stop_event.is_set():
                             self.error = "connection"
                     if self.complete:
                         import broadcast

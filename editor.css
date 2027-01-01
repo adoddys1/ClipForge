@@ -326,6 +326,9 @@ body:not(.locked) #extras:empty:after{content:attr(data-hint);font-size:11px;col
 #modal .block p{word-break:break-word}
 #broadcast.live{background:#e34454;color:white}
 body.busy #progress i{min-width:3%}
+body.busy #progress i.pending{min-width:3%;transition:none;animation:pending-progress 1.8s ease-in-out infinite alternate}
+@keyframes pending-progress{from{opacity:.42}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){body.busy #progress i.pending{animation:none}#progress i{transition:none}}
 @media(max-width:1130px){header .brand{font-size:0}header .row{gap:5px}nav button{padding:0 9px}}
 @media(max-height:700px){#empty{gap:4px}#empty svg{width:28px;height:28px}#empty h2{margin-bottom:4px}.tools{height:40px}}
 

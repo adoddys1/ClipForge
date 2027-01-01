@@ -20,6 +20,9 @@ def authorize(service, client, secret, port):
     result = {}
 
     class Callback(BaseHTTPRequestHandler):
+        # A browser can open a speculative connection before sending the callback.
+        timeout = 3
+
         def log_message(self, *args):
             pass
 
@@ -54,7 +57,8 @@ def authorize(service, client, secret, port):
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
-        webbrowser.open(login + "?" + urllib.parse.urlencode(args))
+        if not webbrowser.open(login + "?" + urllib.parse.urlencode(args)):
+            raise ValueError("Cannot open the login page. Check your default browser.")
         server.timeout = 1
         end = time.monotonic() + 180
         while not result and time.monotonic() < end:

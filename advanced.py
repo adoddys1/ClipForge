@@ -113,6 +113,27 @@ $n=New-Object Windows.Forms.NotifyIcon; $n.Icon=[Drawing.SystemIcons]::Informati
 $n.ShowBalloonTip(3000,'ClipForge','Export finished',[Windows.Forms.ToolTipIcon]::Info); Start-Sleep 4; $n.Dispose()""")
 
 
+def _set_startup_target(key, path):
+    import winreg
+    winreg.SetValueEx(key, "ClipForge", 0, winreg.REG_SZ, f'"{path}"')
+
+
+def refresh_startup(path):
+    """Retarget an existing opt-in entry without enabling a disabled one."""
+    import winreg
+    if not settings.read().get("advanced", {}).get("startup"):
+        return
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
+            0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.QueryValueEx(key, "ClipForge")
+            _set_startup_target(key, path)
+    except FileNotFoundError:
+        pass
+
+
 class Features(library6.Library):
     def login(self, service, client, secret, port):
         return connections.authorize(service, client, secret, port)
@@ -148,10 +169,8 @@ class Features(library6.Library):
         )
         if choice:
             path = Path(choice[0])
-            return [
-                app.add(path),
-                finishing.font_name(path) if kind == "font" else path.name,
-            ]
+            name = finishing.font_name(path) if kind == "font" else path.name
+            return [app.add(path), name]
 
     def loop(self, kind):
         if kind == "rings":
@@ -211,9 +230,7 @@ class Features(library6.Library):
             winreg.KEY_SET_VALUE,
         ) as key:
             if on:
-                winreg.SetValueEx(
-                    key, "ClipForge", 0, winreg.REG_SZ, '"' + sys.executable + '"'
-                )
+                _set_startup_target(key, sys.executable)
             else:
                 try:
                     winreg.DeleteValue(key, "ClipForge")

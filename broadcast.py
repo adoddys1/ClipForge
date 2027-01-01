@@ -116,9 +116,9 @@ def uploads(url):
                 continue
             good += 1
             for v in entries:
-                if not v:
+                if not isinstance(v, dict) or not isinstance(v.get("id"), str):
                     continue
-                key = v.get("id", "")
+                key = v["id"]
                 if not re.fullmatch(r"[-\w]{11}", key, re.ASCII):
                     continue
                 if (
@@ -129,7 +129,8 @@ def uploads(url):
                     continue
                 if i and not v.get("duration") and v.get("live_status") != "was_live":
                     continue
-                videos[key] = v.get("title") or key
+                title = v.get("title")
+                videos[key] = title if isinstance(title, str) and title else key
     if not good:
         raise ValueError("Channel not available")
     return list(videos.items())

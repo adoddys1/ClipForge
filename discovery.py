@@ -107,7 +107,7 @@ def find(path, start, end, opts, lines):
 
 
 def title(lines, start, end):
-    phrases = [s.strip() for a, b, s in lines if a < end and b > start and s.strip()]
+    phrases = [s.strip() for a, b, s, *_ in lines if a < end and b > start and s.strip()]
     return max(
         phrases,
         key=lambda t: 15 * int("!" in t or "?" in t) + min(len(t), 45),
