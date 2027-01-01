@@ -247,6 +247,9 @@ def analyze(path, start, end, options, lines):
     if not strict:
         import perception
 
+        if options.get("gameVision",bool(options.get("game"))):
+            import gameplay
+            candidates.extend(gameplay.detect(path,start,end,levels,options.get("game") or 1))
         candidates.extend(
             perception.detect_events(path, start, end, options, candidates)
         )
@@ -324,7 +327,8 @@ def analyze(path, start, end, options, lines):
         return score + sum(others) * 0.55 + len(others) * 12
 
     options["_signals"] = {}
-    for _, center, label in sorted(candidates, key=quality, reverse=True):
+    options["_motionLift"] = {}
+    for strength, center, label in sorted(candidates, key=quality, reverse=True):
         s = max(start, min(center - length * options.get("before", 0.58), end - length))
         e = min(s + length, end)
         s = max(start, align(s, 0))
@@ -337,6 +341,8 @@ def analyze(path, start, end, options, lines):
             continue
         if any(abs(s - r[0]) < options.get("gap", 0) for r in results):
             continue
+        if label.startswith("game · motion"):
+            options["_motionLift"][round(s,3)] = max(0,(strength/float(options.get("game") or 1)-68-35*("audio" in label))/2.7)
         options["_centers"][round(s, 3)] = center
         options["_signals"][round(s, 3)] = sorted(buckets[int(center)])
         results.append([round(s, 3), round(e, 3), label])

@@ -81,6 +81,16 @@ class Context:
         self.levels = levels
         self.base = statistics.median(levels) if levels else -70
         self.pauses = []
+        self.edges = []
+        right = start
+        for a,b,*_ in self.lines:
+            if a >= right:
+                self.edges.append(a)
+            elif self.edges and self.edges[-1] == right:
+                self.edges.pop()
+            right = max(right, b)
+            self.edges.append(right)
+        self.edges.sort()
         for i, (a, b, t, *_) in enumerate(self.lines):
             gap = self.lines[i + 1][0] - b if i + 1 < len(self.lines) else 0
             if gap > 0.24 or re.search("[?!….]$", t.strip()):
@@ -97,6 +107,11 @@ class Context:
         ]
         if points:
             return max(points, key=lambda x: x[1] - 0.65 * abs(t - x[0]))[0]
+        i = bisect.bisect_right(self.times, t)
+        if i and self.lines[i-1][1] > t:
+            edges = self.edges[bisect.bisect_left(self.edges,lo):bisect.bisect_right(self.edges,hi)]
+            if edges:
+                return min(edges, key=lambda x: abs(t-x))
         if self.levels:
             idx = range(
                 max(0, math.ceil((lo - self.start) * 4)),
@@ -138,13 +153,24 @@ class Context:
             if lo <= hi
             else hi
         )
+        # A long phrase can end just beyond the length cap. Shift both edges together.
+        j = bisect.bisect_left(self.times, e)
+        if j and self.lines[j-1][1] > e+.08:
+            finish = self.lines[j-1][1]
+            lower = max(self.start,finish-maximum)
+            upper = min(center, finish-minimum, s+radius)
+            if finish <= self.end and finish-e <= radius and lower <= upper:
+                shifted = self.near(s, lower, upper)
+                k = bisect.bisect_left(self.times, shifted)
+                if not k or self.lines[k-1][1] <= shifted+.05:
+                    s,e = shifted,finish
         return round(max(self.start, s), 3), round(min(self.end, e), 3)
 
     def fingerprint(self, s, e):
         i = bisect.bisect_left(self.times, s)
         rows = self.lines[i:bisect.bisect_left(self.times, e)]
         words = tokens(" ".join(row[2] for row in rows))
-        return set(zip(words, words[1:], words[2:])) if len(words) >= 8 else set()
+        return set(zip(words, words[1:], words[2:])) if len(words) >= 5 else set()
 
     def contrast(self, s, e):
         lo = max(0, int((s-self.start)*4))
@@ -164,6 +190,15 @@ class Context:
         head = " ".join(r[2] for r in rows if r[0] < s + 3.5)
         body = " ".join(r[2] for r in rows)
         score = 1.5
+        if i and self.lines[i-1][1] > s+.12:
+            score -= 1
+        if rows and rows[-1][1] > e+.12:
+            score -= 1
+        if rows and "?" in head and len(rows)>1 and rows[-1][1] <= e+.05:
+            score += .6
+        words = tokens(body)
+        if len(words) >= 8 and len(set(words)) < .35*len(words):
+            score -= 1.5
         if rows:
             score += 0.7 + 1.3 * bool(REACTION.search(head) or re.search("[!?]", head))
             score += 0.7 * bool(re.search("[.!?…]$", body.strip())) + 0.8 * bool(
@@ -232,6 +267,8 @@ def refine(path, start, end, o, lines, results):
     last = start
     for j, (s, e, reason) in enumerate(results):
         evidence = o.get("_signals", {}).get(s, [])
+        original_start = s
+        motion_lift = o.get("_motionLift",{}).get(s)
         if parts and o.get("snap"):
             s = last
             if j + 1 < len(results):
@@ -259,10 +296,30 @@ def refine(path, start, end, o, lines, results):
             if cut:
                 grade = min(10, grade + round(int(cut[1]) * .075))
         if smart:
-            bonus = min(3, max(0,len(evidence)-1))
-            grade = max(1,min(10, grade + bonus + ctx.contrast(s,e)))
-            if len(evidence) > 1:
-                signals[s] = " + ".join(evidence)
+            if motion_lift is not None:
+                # A nearby volume peak and the motion detector's audio check are one signal.
+                # Reserve the upper scores for independent reactions, speech or chat.
+                corroboration = sorted(set(evidence)-{"game","volume"})
+                center = o.get("_centers",{}).get(original_start, (s+e)/2)
+                idx = max(0,round((center-start)*4))
+                neighborhood = levels[max(0,idx-24):idx+25]
+                burst = levels[max(0,idx-3):idx+5]
+                audio_bonus = 0
+                if burst and "audio" in reason:
+                    # Use the second loudest sample so a single click cannot dominate.
+                    sustained = sorted(burst)[-min(2,len(burst))]
+                    rise = max(0,sustained-statistics.median(neighborhood))
+                    audio_bonus = 0.55 + 1.65*rise/(rise+10)
+                grade = 2.5 + motion_lift/15.0 + audio_bonus
+                grade += min(2.5, len(corroboration)*1.25) + .4*ctx.contrast(s,e)
+                grade = round(max(1,min(10,grade)),1)
+                if corroboration:
+                    signals[s] = " + ".join(corroboration)
+            else:
+                bonus = min(3, max(0,len(evidence)-1))
+                grade = max(1,min(10, grade + bonus + ctx.contrast(s,e)))
+                if len(evidence) > 1:
+                    signals[s] = " + ".join(evidence)
         if reactions:
             best = max((r for r in reactions if s <= r[1] < e), default=None)
             if best:
@@ -301,7 +358,22 @@ def stage_progress(report, index, count):
 def category(path, start, end, o, lines):
     import semantic
 
-    pic, text = CATEGORIES[o["category"]]
+    kinds = list(dict.fromkeys(k for k in o.get("categories", []) if k in CATEGORIES))
+    if len(kinds) > 1:
+        cache, groups = {}, []
+        for i,k in enumerate(kinds):
+            part = dict(o, category=k, categories=[], _features11=cache,
+                        progress=stage_progress(o.get("progress"),i,len(kinds)))
+            groups.append(category(path,start,end,part,lines))
+        chosen = []
+        for i in range(max(map(len,groups))):
+            for k,group in zip(kinds,groups):
+                if i < len(group):
+                    a,b,label = group[i]
+                    if not any(min(b,y)>max(a,x) for x,y,_ in chosen):
+                        chosen.append([a,b,label+" · "+k])
+        return chosen
+    pic, text = CATEGORIES[kinds[0] if kinds else o["category"]]
     visual = o.get("visual", True) and semantic.path("clip")
     speech = lines and o.get("meaning", True) and semantic.path("e5")
     if not (visual or speech):

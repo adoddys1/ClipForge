@@ -52,6 +52,38 @@ REVISIONS = {
 model_lock = threading.Lock()
 
 
+def download_part(url, tmp, size, report):
+    offset = tmp.stat().st_size if tmp.exists() else 0
+    if offset >= size:
+        offset = 0
+    try:
+        req = urllib.request.Request(url, headers={"Range": f"bytes={offset}-"}) if offset else url
+        response = urllib.request.urlopen(req,timeout=80)
+    except urllib.error.HTTPError as ex:
+        if not offset or ex.code != 416:
+            raise
+        offset = 0
+        response = urllib.request.urlopen(url,timeout=80)
+    with response as r:
+        if getattr(r,"status",200) == 206:
+            if r.headers.get("Content-Range") != f"bytes {offset}-{size-1}/{size}":
+                tmp.unlink(missing_ok=True)
+                raise ValueError("Unexpected download range")
+        else:
+            offset = 0
+        with tmp.open("ab" if offset else "wb") as w:
+            if offset:
+                report(offset)
+            last = offset
+            while blob := r.read(1024*1024):
+                if w.tell()+len(blob)>size:
+                    raise ValueError("Invalid model size")
+                w.write(blob)
+                if last + 8*1024*1024 <= w.tell() < size:
+                    last = w.tell()
+                    report(last)
+
+
 def install(names, progress):
     if not model_lock.acquire(False):
         raise ValueError("A download is already running.")
@@ -67,21 +99,12 @@ def install(names, progress):
                     continue
                 remote = ("0_CLIPModel/" if name == "clip" else "") + f
                 tmp = dest.with_suffix(dest.suffix + ".part")
+                url = ("https://huggingface.co/openai/clip-vit-base-patch32/resolve/3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json"
+                       if name=="clip" and f=="tokenizer.json" else f"https://huggingface.co/{repo}/resolve/{REVISIONS[name]}/{remote}")
+                total = modelcheck.WEIGHTS[name,f][0]
                 try:
-                    with (
-                        urllib.request.urlopen(
-                            "https://huggingface.co/openai/clip-vit-base-patch32/resolve/3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json" if name=="clip" and f=="tokenizer.json" else f"https://huggingface.co/{repo}/resolve/{REVISIONS[name]}/{remote}",
-                            timeout=80,
-                        ) as r,
-                        tmp.open("wb") as w,
-                    ):
-                        total = int(r.headers.get("Content-Length", 0))
-                        reported = 0
-                        while blob := r.read(1024 * 1024):
-                            w.write(blob)
-                            if reported + 8 * 1024 * 1024 <= w.tell() < total:
-                                reported = w.tell()
-                                progress(i, j, len(files), reported, total)
+                    if not modelcheck.valid(tmp,name,f,True):
+                        download_part(url, tmp, total, lambda n: progress(i,j,len(files),n,total))
                     if total and tmp.stat().st_size != total:
                         raise ValueError("Incomplete download")
                     if f.endswith(".json"):
@@ -93,7 +116,8 @@ def install(names, progress):
                     tmp.replace(dest)
                     progress(i, j, len(files), 1, 1)
                 finally:
-                    tmp.unlink(missing_ok=True)
+                    if tmp.exists() and tmp.stat().st_size >= total:
+                        tmp.unlink(missing_ok=True)
     finally:
         model_lock.release()
 
@@ -468,6 +492,13 @@ class Capture:
                 "1",
                 "Live-%05d.mp4",
             ]
+            import encoding11
+            cpu_cmd = cmd
+            device = encoding11.choose(FF, getattr(self, "encoder", "cpu"))
+            if device:
+                i = cmd.index("-c:v")
+                cmd = cmd[:i] + encoding11.arguments(device) + cmd[i+6:]
+                self.note("encoder " + device)
             window = hls_window(url)
             initial = None
             if window:
@@ -486,6 +517,20 @@ class Capture:
             while True:
                 file = self.folder / f"Live-{j:05}.mp4"
                 finished = p.poll() is not None
+                if finished and device and not j and p.returncode and not self.stop_event.is_set():
+                    try:
+                        has_frames = file.exists() and inspect(file)["duration"] > .05
+                    except Exception:
+                        has_frames = False
+                    if not has_frames:
+                        self.reader.join(timeout=2)
+                        self.note("hardware startup failed, retry CPU")
+                        if file.exists():
+                            file.rename(self.folder / "gpu-start-failed.mp4")
+                        device, cmd = None, cpu_cmd
+                        p = self.start_process(cmd)
+                        started = time.monotonic()
+                        continue
                 if file.exists() and (
                     finished or (self.folder / f"Live-{j + 1:05}.mp4").exists()
                 ):

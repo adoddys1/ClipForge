@@ -366,3 +366,10 @@ body.busy #progress i.pending{min-width:3%;transition:none;animation:pending-pro
 #modal .block summary{font-weight:600;line-height:1.45}
 #modal .block button:not(.icon){height:auto;min-height:32px;white-space:normal;overflow-wrap:anywhere;padding-block:7px}
 #modal .duo{align-items:center}
+
+.word11 {display:grid;grid-template-columns: minmax(0,1.8fr) minmax(70px,1fr) minmax(70px,1fr) 42px;gap:8px;align-items:end}
+.word11 label,.word11 input {min-width:0;width:100%}
+.trim11 {height:10px;border-radius:6px;position:relative;background:#71ae94;overflow:hidden}
+.trim11 i {position:absolute;height:100%;background:#c75461}
+#metrics11 {font-variant-numeric:tabular-nums;font-weight:600}
+.badge11 {display:block;font-size:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

@@ -1,4 +1,4 @@
-import storage,release
+import storage,release,archives,encoding11
 import math, os, re, secrets, subprocess, sys, tempfile, urllib.request, urllib.error, urllib.parse
 from pathlib import Path
 
@@ -39,7 +39,7 @@ def home():
             "__SCRIPT__",
             "\n".join(
                 (ROOT / f).read_text("utf8")
-                for f in ["editor.js", "automation.js", "extensions.js", "studio6.js"]
+                for f in ["editor.js", "automation.js", "extensions.js", "studio6.js", "studio11.js"]
             ),
         )
         .replace("__LOCALE__", lang).replace("__VERSION__",release.VERSION).replace("__CHANNEL__","Beta" if release.BETA else "").replace("__BETA__",str(release.BETA).lower())
@@ -199,7 +199,7 @@ def render(o, dest):
         or o.get("adTimes")
         or o.get("adAlign")
         or o.get("adTone") in ("dim", "blur")
-        or o.get("adSize")
+        or o.get("adSize") or o.get("manualCuts") or o.get("cleanGaps") or o.get("cleanFillers")
     ):
         return compositor.with_breaks(o, dest, sys.modules[__name__])
     o = compositor.configure(o, sys.modules[__name__])
@@ -212,8 +212,10 @@ def render(o, dest):
 
     path = sources[o["id"]]
     wide = []
+    camera_path = []
     if o.get("autoCam"):
-        o["camera"] = finishing.follow(path, o["start"], o["end"], 1, True) or o.get(
+        o["camera"] = finishing.follow(path, o["start"], o["end"], 1, True,
+                                       track=camera_path if o.get("moveCam11") else None) or o.get(
             "camera"
         )
     if o.get("cinema"):
@@ -271,7 +273,13 @@ def render(o, dest):
     if o["bg"]:
         args += ["-stream_loop", "-1"]
         if o.get("motion") and o.get("finale"):
-            args += ["-ss", round((-length) % 4, 4)]
+            visible_end = length
+            if o.get("manualCuts"):
+                _,kept = finishing.speech_edits(o)
+                if kept:
+                    visible_end = kept[-1][1]
+            o["loopOffset11"] = round((-visible_end) % 4, 4)
+            args += ["-ss", o["loopOffset11"]]
         args += ["-i", sources[o["bg"]]]
         graph += (
             "[hi];[1:v]"
@@ -287,6 +295,8 @@ def render(o, dest):
         x, y, cw, ch = [max(0, min(100, float(v))) / 100 for v in o["camera"]]
         cw, ch = max(0.05, cw), max(0.05, ch)
         x, y = min(1 - cw, x), min(1 - ch, y)
+        if camera_path:
+            x,y = finishing.crop_expr(camera_path,1,x), finishing.crop_expr(camera_path,2,y)
         camWidth = int(w * finishing.limit(o.get("camWidth", 34), 8, 100) / 200) * 2
         camX = finishing.limit(o.get("camX", 2), 0, 100) / 100
         camY = finishing.limit(o.get("camY", 2), 0, 100) / 100
@@ -308,7 +318,7 @@ def render(o, dest):
         graph = compositor.mask(graph, box, w, h, index)
     graph, audio = finishing.graph_filters(graph, args, o, sources, w, h, top, length)
     graph += ",ass=clip.ass:fontsdir=.[out]"
-    if o.get("cleanGaps") or o.get("cleanFillers"):
+    if o.get("cleanGaps") or o.get("cleanFillers") or o.get("manualCuts"):
         o, ranges = finishing.speech_edits(o)
         if ranges:
             has_audio = audio != "0:a:0?" or bool(production.inspect(path)["tracks"])
@@ -317,7 +327,7 @@ def render(o, dest):
         if o.get("fontId") in sources:
             shutil.copyfile(sources[o["fontId"]], Path(wd) / "custom.ttf")
         (Path(wd) / "clip.ass").write_text(ass(o, w, h, top), encoding="utf8")
-        ff(
+        encoding11.encode(sys.modules[__name__], o,
             args
             + [
                 "-filter_complex",
@@ -409,6 +419,8 @@ def download(url, limits=None):
             opts["download_ranges"] = download_range_func(None, [(a, b)])
         with yt_dlp.YoutubeDL(opts) as y:
             info = y.extract_info(url, download=True)
+            if info.get("is_live") or info.get("live_status") in {"is_live", "post_live", "is_upcoming"}:
+                raise ValueError("Recording not ready")
             p = Path(y.prepare_filename(info))
             if p.is_file():
                 return [add(p), info.get("title", "Video")]
@@ -433,6 +445,10 @@ def stop_all():
 class Api(advanced.Features):
     def gallery(self):
         return motions
+
+    def endings(self, ids):
+        paths = [sources[k] for k in ids]
+        return discovery.openings(paths,[max(0,int(production.inspect(p)["duration"])-240) for p in paths])
 
     def intro(self, ids):
         return discovery.openings([sources[k] for k in ids])
@@ -512,6 +528,7 @@ class Api(advanced.Features):
                 raise ValueError("Recording in progress")
             path = production.stream_folder(settings.read().get("output"))
             capture = production.Capture(path, url, seconds, minutes, options, add)
+            capture.encoder = settings.read().get("advanced", {}).get("encoder11", "auto")
             if chat:
                 capture.chat = sharing.Chat(**chat)
             name = secrets.token_hex(8)
@@ -780,6 +797,60 @@ class Api(advanced.Features):
         if r:
             return [add(r[0]), Path(r[0]).name]
 
+    def source_moment(self, url, seconds):
+        import webbrowser
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" or u.netloc.lower().removeprefix("www.") not in {
+                "youtube.com","youtu.be","twitch.tv","kick.com","vk.com","vkvideo.ru","tiktok.com","m.youtube.com","vm.tiktok.com"}:
+            raise ValueError("Invalid source URL")
+        t = str(max(0,int(seconds)))
+        args = urllib.parse.parse_qs(u.query)
+        if u.hostname.endswith(("youtube.com","youtu.be","twitch.tv")):
+            args["t"] = [t+"s"]
+        elif u.hostname.endswith(("vk.com","vkvideo.ru")):
+            args["t"] = [t]
+        return webbrowser.open(u._replace(query=urllib.parse.urlencode(args,doseq=True),fragment="").geturl())
+
+    def restart_update(self):
+        if not getattr(sys,"frozen",False):
+            raise ValueError("EXE only")
+        if release.check(True) != release.VERSION and library6.install_update():
+            window.destroy()
+            return True
+        return False
+
+    def issue_log(self):
+        path = settings.ROOT/"issues.log"
+        if path.is_file():
+            return path.read_text("utf8").splitlines()[-100:]
+        return []
+
+    def log_issue(self, area):
+        import time
+        if area not in ("media","analysis","delivery","editor"):
+            return
+        with prefs_lock:
+            line = time.strftime("%Y-%m-%d %H:%M")+" · "+release.VERSION+" · "+area
+            settings.atomic(settings.ROOT/"issues.log","\n".join([*self.issue_log()[-99:],line]))
+
+    def pending_analysis(self):
+        return library6.destination("analysis").is_file()
+
+    def replay_chat(self, key):
+        return archives.youtube_chat(key)
+
+    def archive_feed(self, url):
+        return archives.feed(url)
+
+    def archive_video(self, url, key, height=1080):
+        return archives.fetch(url, key, sys.modules[__name__], height)
+
+    def encoder_status(self):
+        return {"available": [k for k in encoding11.NAMES if encoding11.probe(FF, k)], "last": encoding11.last}
+
+    def cut_timeline(self, opts):
+        return compositor.timeline(opts)
+
     def channel_video(self, key):
         if not re.fullmatch(r"[-\w]{11}", key, re.ASCII):
             raise ValueError("Invalid video")
@@ -862,10 +933,13 @@ if __name__ == "__main__":
         try:
             if release.VERSION not in home() or not all(sources[k].is_file() for k in motions.values()):
                 raise ValueError("Missing resources")
+            if "function scanTask11(" not in home():
+                raise ValueError("Missing 1.1 tools")
             hits = Api().detect(rings, 0, 2, dict(mode="count", seconds=1, limit=2, batch=[0, 2]), [])
             if [r[:2] for r in hits] != [[0, 1], [1, 2]]:
                 raise ValueError("Clip search failed")
             sample=dict(id=rings,quality="720",shape="v",start=0,end=1,split=55,fit="cover",bg=motions["orbit"],title="",subs=[],size=6,color="#ffdd00",font="Arial",stroke=4,y=75)
+            sample.update(bg=motions["drop"],finale=True,manualCuts=[[.2,.4]])
             render(sample,cache/"smoke.mp4")
             if production.inspect(cache/"smoke.mp4")["height"]!=1280:
                 raise ValueError("Wrong render")
@@ -909,7 +983,7 @@ if __name__ == "__main__":
                 for _, frame in semantic.frames(ROOT / "rings.mp4", 0, 1, 1):
                     assert semantic.model("clip").clip(frame).size == 512
             semantic.release()
-            assert len(motions) == 7 and all(
+            assert len(motions) == len(compositor.LOOPS) and all(
                 sources[k].is_file() for k in motions.values()
             )
             assert "process6(" in home()

@@ -5,6 +5,8 @@ import numpy as np
 import perception, production
 
 
+import math
+
 def font_name(path):
     try:
         return _font_name(path)
@@ -35,7 +37,7 @@ def _font_name(path):
     raise ValueError("Unsupported font name")
 
 
-def follow(path, start, end, ratio, cam=False, wide=None):
+def follow(path, start, end, ratio, cam=False, wide=None, track=None):
     _, model = perception.paths()
     if not model:
         raise ValueError("Install YuNet")
@@ -116,6 +118,11 @@ def follow(path, start, end, ratio, cam=False, wide=None):
         )
         ww = min(w, sz * 2.6)
         hh = min(h, sz * 2.15)
+        if track is not None:
+            nearby = [p for p in boxes if sz*.45 <= p[3] <= sz*2.1]
+            for t,xx,yy,_ in stabilize(nearby):
+                track.append([t,float(np.clip((xx-.5*ww)/w,0,1-ww/w)),
+                              float(np.clip((yy-.4*hh)/h,0,1-hh/h))])
         return [
             round(100 * t)
             for t in (
@@ -253,7 +260,8 @@ def graph_filters(graph, args, o, sources, w, h, top, duration):
             mixes.append("[adtrack]")
     if o.get("hits") and o.get("bg"):
         amplitude = limit(o.get("hitVolume", 40), 0, 100) * 0.003
-        graph += f"[vloop];aevalsrc='if(lt(mod(t,0.5),0.042),{amplitude}*exp(-95*mod(t,0.5))*sin(2*PI*440*t),0)':s=44100:d={duration}[clicks];[vloop]null"
+        phase = f"mod(t+{float(o.get('loopOffset11',0))},0.5)"
+        graph += f"[vloop];aevalsrc='if(lt({phase},0.042),{amplitude}*exp(-95*{phase})*sin(2*PI*440*{phase}),0)':s=44100:d={duration}[clicks];[vloop]null"
         mixes.append("[clicks]")
     if mixes:
         if production.inspect(sources[o["id"]])["tracks"]:
@@ -305,8 +313,14 @@ def karaoke(text, start, end, mode, color, timing=None):
 def speech_edits(o):
     """Cut only internal gaps or confidently timed hesitations. Keep source time for ASS."""
     start, end = o["start"], o["end"]
-    lines = o.get("transcript8") or o["subs"]
-    if not lines:
+    lines = o.get("transcript8") or o.get("subs", [])
+    manual = []
+    for a,b in o.get("manualCuts",[]):
+        if not (math.isfinite(a) and math.isfinite(b) and a<b):
+            raise ValueError("Invalid trim range")
+        if min(b,end)>max(a,start):
+            manual.append((max(a,start),min(b,end)))
+    if not lines and (o.get("cleanGaps") or o.get("cleanFillers")):
         raise ValueError("Speech cleanup requires a transcript / Нужна расшифровка")
     words, fillers = [], set()
     for a,b,text,*rest in sorted(lines, key=lambda x:x[0]):
@@ -323,7 +337,7 @@ def speech_edits(o):
             if o.get("cleanFillers") and re.fullmatch(r"(?:э{2,}|э+м+|м{3,}|u+h+|u+m+)[,.…?!]*",token,re.I):
                 fillers.add((x,y))
     words.sort()
-    if not words:
+    if not words and not manual:
         return o, []
     cuts = []
     removed = set()
@@ -335,7 +349,16 @@ def speech_edits(o):
             cuts.append((x,y))
             removed.add((x,y))
         prev = max(prev,y)
-    if not cuts or len(removed)==len(words):
+    if len(removed)==len(words):
+        cuts, removed = [], set()
+    merged = []
+    for a,b in sorted(cuts+manual):
+        if merged and a <= merged[-1][1]+.04:
+            merged[-1][1] = max(b,merged[-1][1])
+        else:
+            merged.append([a,b])
+    cuts = merged
+    if not cuts:
         return o,[]
     if len(cuts)>60:
         raise ValueError("Split into shorter clips for speech cleanup / Разделите на короткие клипы")
@@ -347,13 +370,19 @@ def speech_edits(o):
         pos = max(b,pos)
     if end-pos>.04:
         kept.append((pos-start,end-start))
-    if not kept:
-        return o,[]
+    if not kept or sum(y-x for x,y in kept)<.08:
+        raise ValueError("Leave at least 0.08 seconds / Оставьте хотя бы 0,08 с")
+    def keep(x,y):
+        return (x,y) not in removed and not any(a <= (x+y)/2 < b for a,b in manual)
+
     subs = []
-    for a,b,text,*rest in o["subs"]:
+    for a,b,text,*rest in o.get("subs",[]):
         ticks = rest[0] if rest else None
-        if ticks and len(ticks)==len(text.split()):
-            pairs = [(token,tick) for token,tick in zip(text.split(),ticks) if tuple(tick) not in removed]
+        tokens = text.split()
+        if manual and (not ticks or len(ticks)!=len(tokens)) and any(a<y and b>x for x,y in manual):
+            ticks = [[a+(b-a)*i/len(tokens),a+(b-a)*(i+1)/len(tokens)] for i in range(len(tokens))]
+        if ticks and len(ticks)==len(tokens):
+            pairs = [(token,tick) for token,tick in zip(tokens,ticks) if keep(*tick)]
             if pairs:
                 subs.append([a,b," ".join(t for t,_ in pairs),[tick for _,tick in pairs]])
         elif (a,b) not in removed:

@@ -18,7 +18,7 @@ function search6(f) {
             ['intrigue', 'Интрига', 'Intrigue'],
             ['emotion', 'Эмоции', 'Emotion'],
             ['action', 'Экшен', 'Action']
-        ], f.category)) + '</div>' +
+        ], f.category)) + genres11(f) + '</div>' +
         group6(T('Длительность и рейтинг', 'Length and ranking'), duo(check('adapt6', T('Гибкие границы', 'Adaptive bounds'), f.adaptive !== false) + check('snap6', T('Делить по паузам', 'Split near pauses'), f.snap !== false)) +
             duo(num('min6', T('Минимум, с', 'Min, s'), f.minimum || 10, 1, 180) + num('max6', T('Максимум, с', 'Max, s'), f.maximum || 45, 4, 180)) +
             duo(num('score6', T('Отбор от 1 до 10', 'Minimum score (1–10)'), f.minScore || 1, 1, 10) + check('prefer6', T('Фразы в приоритете', 'Prioritize phrases'), f.prioritize !== false)) +
@@ -31,6 +31,7 @@ function search6(f) {
 function setSearch6(f) {
     Object.assign(f, {
         smart: true,
+        gameVision: !!$('gameMotion11')?.checked,
         unique: $('unique8').checked,
         adaptive: $('adapt6').checked,
         minimum: number('min6'),
@@ -40,6 +41,7 @@ function setSearch6(f) {
         prioritize: $('prefer6').checked,
         history: $('history6').checked,
         category: val('sceneKind'),
+        categories: [...new Set([val('sceneKind'), ...Array.from(document.querySelectorAll('#genres6 input:checked'), el=>el.id.slice(8))])],
         visual: !!prefs.features.clip && config.clip,
         meaning: !!prefs.features.e5 && config.e5
     })
@@ -49,7 +51,7 @@ function setSearch6(f) {
 async function series6() {
     let list = rows.filter(m => m.original)
     if (!list.length) return openBox()
-    show(T('Серии и повторы', 'Episodes and repeats'), section(btn6('scan6', T('Сравнить первые 4 минуты', 'Compare first four minutes')) + list.map((m, i) => check('ep6' + i, m.name, chosen6.size ? chosen6.has(m.id) : !rows.some(x => x.id === m.id && !x.original)) + '<div id="ex6' + i + '"></div>').join('') + btn6('apply6', T('К поиску', 'Continue'), 'prime')), 'series6', true)
+    show(T('Серии и повторы', 'Episodes and repeats'), section(btn6('scan6', T('Сравнить первые 4 минуты', 'Compare first four minutes')) + check('credits11',T('Сравнить также последние 4 минуты','Also compare last four minutes'),false) + list.map((m, i) => check('ep6' + i, m.name, chosen6.size ? chosen6.has(m.id) : !rows.some(x => x.id === m.id && !x.original)) + '<div id="ex6' + i + '"></div>').join('') + btn6('apply6', T('К поиску', 'Continue'), 'prime')), 'series6', true)
 
     function draw() {
         list.forEach((m, i) => $('ex6' + i).innerHTML = (cuts6[m.id] || []).map(([a, b], k) => check('cut6_' + i + '_' + k, T('Пропустить ', 'Skip ') + fmt(a) + ' – ' + fmt(b), true)).join(''))
@@ -57,7 +59,11 @@ async function series6() {
     draw()
     extraActions.scan6 = async () => {
         $('notice').textContent = T('Сравниваю серии…', 'Comparing episodes…')
+        const endings=$('credits11').checked
         const intervals = await api.intro(list.map(m => m.id))
+        if (endings) (await api.endings(list.map(m=>m.id))).forEach((ranges,i)=>{
+            for(const r of ranges)if(!intervals[i].some(x=>x[0]===r[0]&&x[1]===r[1]))intervals[i].push(r)
+        })
         if (activePage !== 'series6') return
         list.forEach((m, i) => cuts6[m.id] = intervals[i]);
         draw();
@@ -110,6 +116,7 @@ function makePlan6(f, extra, scope, exclude, targets) {
         omit: scope === 'picked' ? cuts6[m.id] || [] : []
     }))
     return {
+        taskId11: crypto.randomUUID(),
         f,
         extra,
         exclude,
@@ -118,7 +125,8 @@ function makePlan6(f, extra, scope, exclude, targets) {
 }
 async function process6(plan) {
     if (!plan || busy || scanning6) return
-    if (plan6 && plan !== plan6 && plan6.tasks.length && !confirm(T('Заменить текущую очередь анализа?', 'Replace the current analysis queue?'))) return
+    if (plan6 && plan !== plan6 && plan6.tasks.length && !confirm(T('Сохранить текущий анализ отдельным черновиком и начать новый?', 'Save the current queue as a draft and start another?'))) return
+    if (plan6 && plan6 !== plan && plan6.tasks.length && !plan6.stored) await checkpoint(true,'new',plan6, T('Пауза · ','Paused · ') + (current()?.name || ''))
     plan6 = plan;
     hold6 = false;
     scanning6 = true;
@@ -143,7 +151,7 @@ async function process6(plan) {
                 tasks.forEach((task, i) => task.omit.push(...open[i]));
                 plan.compared = true
             }
-            let persistent = n > 1 || plan.stored
+            let persistent = n > 1 || plan.stored || plan.channel11 || tasks.some(t=>t.b-t.a>300)
             if (persistent) {
                 plan.stored = true;
                 await checkpoint(true, 'analysis', plan)
@@ -159,19 +167,13 @@ async function process6(plan) {
                 let avoid = exclude ? rows.filter(x => x.id === id && !x.original).map(x => [x.lo, x.hi]) : []
                 if (f.history) avoid.push(...await api.prior(id))
                 avoid.push(...omit)
-                if (f.autoSpeech && !(cues[id] || []).some(l => l[0] < b && l[1] > a)) {
-                    let lines = await api.speech_range(id, a, b, prefs.lang || '')
-                    cues[id] = [...(cues[id] || []), ...lines].sort((a, b) => a[0] - b[0])
-                }
-                let hits = await api.detect(id, a, b, {
-                    ...f,
-                    ...extra,
-                    batch: [n - tasks.length, n],
-                    exclude: avoid
-                }, cues[id] || [])
+                let hits = await scanTask11(plan, tasks[0], avoid, n)
+                if (hits === null) break
                 for (let [s, e, r] of hits) {
                     if (en) r = r.replace('Всплеск', 'Peak').replace('Громче фона на', 'Above background').replace('дБ', 'dB').replace('Часть', 'Part').replace('Фраза', 'Phrase')
                     let cut = newItem(id, m.name, m.duration, s, e, r, false)
+                    cut.sourceUrl11 = m.sourceUrl11
+                    cut.sourceOffset11 = m.sourceOffset11
                     if (m.channelStyle) cut.style = {
                         ...m.channelStyle
                     }
@@ -184,7 +186,9 @@ async function process6(plan) {
                 analysisStep(n - tasks.length, n)
             }
             if (!tasks.length) {
+                if (plan.channel11) await finishChannel11(plan.channel11)
                 if (plan.stored) await api.forget_draft('analysis');
+                plan.complete11 = true
                 plan6 = null
             }
             if (rows.length > start) {
@@ -244,7 +248,7 @@ async function shelf6() {
 
 function selection6() {
     let items = rows.filter(m => !m.original)
-    show(T('Выбор клипов', 'Select clips'), section(duo(btn6('selectionAll', T('Отметить все', 'Select all')) + btn6('selectionQueue', T('В экспорт', 'To export'), 'prime')) + items.map((m, i) => check('sel6' + i, fmt(m.lo) + ' · ' + cutLabel(m), marked6.has(m))).join('') + btn6('selectionPub', T('В публикации', 'Publish selection'))), 'selection', true)
+    show(T('Выбор клипов', 'Select clips'), section(duo(btn6('selectionAll', T('Отметить все', 'Select all')) + btn6('selectionQueue', T('В экспорт', 'To export'), 'prime')) + batchButtons11() + items.map((m, i) => check('sel6' + i, fmt(m.lo) + ' · ' + cutLabel(m), marked6.has(m))).join('') + btn6('selectionPub', T('В публикации', 'Publish selection'))), 'selection', true)
     extraActions.selectionAll = () => items.forEach((m, i) => $('sel6' + i).checked = true)
 
     function pick() {
@@ -254,6 +258,14 @@ function selection6() {
     extraActions.selectionQueue = () => {
         pick();
         queue.push(...Array.from(marked6, exportOpts));
+        queueBox()
+    }
+    extraActions.rebuild11 = () => {
+        pick()
+        rememberStyle()
+        const jobs = Array.from(marked6,exportOpts)
+        queue = queue.filter(o=>!jobs.some(j=>j.id===o.id && j.start===o.start && j.end===o.end))
+        queue.push(...jobs)
         queueBox()
     }
     extraActions.selectionPub = () => {
@@ -272,7 +284,7 @@ Object.assign(extraActions, {
         show(T('Новый черновик', 'New draft'), section(field('draftName', T('Название', 'Name'), current().name) + btn6('saveDraft6', T('Сохранить', 'Save'), 'prime')))
     },
     saveDraft6: async () => {
-        await checkpoint(true, 'new', null, val('draftName'));
+        await checkpoint(true, 'new', plan6, val('draftName'));
         shelf6()
     },
     clearPrior6: async () => {
@@ -287,7 +299,7 @@ Object.assign(extraActions, {
     },
     pauseAnalysis6: () => {
         hold6 = true;
-        status(T('Пауза после файла', 'Pausing after file'))
+        status(T('Пауза после блока', 'Pausing after block'))
     }
 })
 for (let n of [3, 5, 10]) extraActions['more' + n] = () => more6(n)
@@ -297,17 +309,21 @@ function channelOptions6() {
     let presets = Object.fromEntries(prefs.presets.map((p, i) => [i, p.name]))
     return duo(label(T('Задача', 'Monitor'), entries6('watchKind', [
             ['live', 'Эфиры', 'Live streams'],
+            ['archive', 'Twitch / Kick · после эфира', 'Twitch / Kick · after stream'],
             ['feed', 'YouTube · новые записи', 'YouTube · new uploads']
         ], 'live')) + label(T('Оформление', 'Style'), select('watchStyle', {
             '-1': T('Общее', 'Default'),
             ...presets
         }, '-1'))) +
+        resolution11() + check('watchGame11',T('Игры · движение и звук','Games · motion and audio'),false) +
+        check('archiveSounds11',T('Записи · подробный анализ AST (медленнее)','Replays · detailed AST analysis (slower)'),false)+
         duo(num('top6', T('Итоговых клипов', 'Final clips'), 10, 1, 100) + check('whole6', T('Итоговый отбор за эфир', 'Rank entire session'), true)) +
         hint(T('Итоговый отбор сохраняет полную копию записи. Для канала YouTube отсчёт начинается с момента подписки в приложении.', 'Final ranking keeps a full recording copy. YouTube monitoring starts from the current channel list.'))
 }
 let importing6 = false
 async function watchUploads(c, entry) {
-    let videos = await api.channel_feed(c.url)
+    const archive = c.kind === 'archive'
+    let videos = await channelItems11(c)
     if (!c.enabled || !channels().includes(c)) return
     if (!c.seen) {
         c.seen = videos.map(v => v[0]);
@@ -320,22 +336,56 @@ async function watchUploads(c, entry) {
         entry.state = T('Нет новых', 'Up to date');
         return
     }
-    if (busy || importing6 || scanning6 || plan6) return
+    const count = videos.filter(v => !c.seen.includes(v[0])).length
+    if (archive) {
+        const live = await api.stream_probe(c.url.replace(/\/videos\/?$/, ''))
+        if (live === 'online') {
+            entry.state = T('Жду завершения эфира', 'Waiting for stream end')
+            if (c.pending11) { c.pending11 = null; await save() }
+            return
+        }
+        if (['access','quota','timeout','connection','invalid'].includes(live)) {
+            entry.state=liveLabel(live)
+            return
+        }
+        if (c.pending11?.key !== next[0]) {
+            c.pending11 = {key: next[0], after: Date.now() + 120000}
+            await save()
+        }
+        if (Date.now() < c.pending11.after) {
+            entry.state = T('Жду готовности архива', 'Waiting for archive')
+            return
+        }
+    }
+    if (!c.enabled || !channels().includes(c)) return
+    if (await api.pending_analysis()) {
+        entry.state=T('Продолжите задачу в библиотеке','Resume task in Library')
+        return
+    }
+    if (busy || importing6 || scanning6 || plan6) {
+        entry.state = T('Анализ занят · ожидают ', 'Analyzer busy · pending ') + count
+        return
+    }
     importing6 = true
     try {
         entry.state = T('Загрузка', 'Downloading')
         let source
         await run(entry.state, async () => {
-            source = await api.channel_video(next[0])
+            source = archive ? await api.archive_video(c.url, next[0],c.height11||1080) : await api.channel_video(next[0])
         })
-        if (!source || !c.enabled) return
+        if (!source || !c.enabled || !channels().includes(c)) {
+            entry.state=T('Запись недоступна · повтор позже','Recording unavailable · retry later')
+            return
+        }
         let [id, name] = source, meta = await api.inspect(id), m = newItem(id, name, meta.duration)
+        m.sourceUrl11 = archive ? archiveAddress11(c.url, next[0]) : 'https://www.youtube.com/watch?v=' + next[0]
         m.style = m.channelStyle = c.style
         rows.push(m);
         if (rows.length === 1) await choose(0);
         else list()
         const opts = {
             mode: 'peaks',
+            gameVision: !!c.gameVision,
             rise: 2,
             volume: 1,
             speech: 2,
@@ -345,19 +395,26 @@ async function watchUploads(c, entry) {
             smart: true,
             autoSpeech: c.autoSpeech && config.speech && prefs.features.speech
         }
-        if (config.ast && prefs.features.ast) Object.assign(opts, {
+        if (config.ast && prefs.features.ast && c.archiveSounds!==false) Object.assign(opts, {
             laugh: 1,
             game: 1,
             shot: 1,
             hit: 1,
             shout: 1
         })
-        await process6(makePlan6(opts, {}, 'source', true, [m]))
-        if (plan6?.tasks.length) return
-        await checkpoint(true, 'new', null, 'YouTube · ' + name)
-        c.seen = [next[0], ...c.seen].slice(0, 500);
-        await save()
-        entry.state = name
+        let events = []
+        if (!archive && c.replay11) {
+            entry.state=T('Читаю метки чата','Reading chat timestamps')
+            events=await api.replay_chat(next[0]).catch(()=>[])
+            opts.chatWeight=c.chatWeight
+            opts.delay=c.delay
+        }
+        const job = makePlan6(opts, {chat:events}, 'source', true, [m])
+        job.channel11 = {url:c.url, key:next[0], name, archive}
+        await process6(job)
+        if (job.tasks.length || !job.complete11) { entry.state = T('Ожидает продолжения', 'Resume analysis'); return }
+        entry.state = name + (c.replay11 && !archive ? T(' · меток чата ', ' · chat marks ')+events.length : '') + (count > 1 ? T(' · осталось ', ' · pending ') + (count-1) : '')
+        if (count > 1) entry.backlog = true
     } finally {
         importing6 = false
     }
@@ -420,6 +477,8 @@ Object.assign(extras, {
     adVolume: 100,
     adSpeed: 100,
     autoBlur: false,
+    moveMask11: false,
+    moveCam11: false,
     masks: [],
     titleX: 50,
     titleSize: 9,
@@ -441,7 +500,7 @@ Object.assign(extras, {
 let gallery6 = {}
 
 function cameraOptions6() {
-    return duo(boolField('cinema', 'Умное кино', 'Smart cinema') + boolField('autoCam', 'Искать вебку в каждом клипе', 'Detect camera per cut') + boolField('autoLabels', 'Текст вне вебки', 'Adapt text placement') + boolField('barTop', 'Прогресс сверху', 'Top progress strip')) +
+    return duo(boolField('cinema', 'Умное кино', 'Smart cinema') + boolField('autoCam', 'Искать вебку в каждом клипе', 'Detect camera per cut') + boolField('moveCam11','Отслеживать найденную вебку','Track detected camera') + boolField('autoLabels', 'Текст вне вебки', 'Adapt text placement') + boolField('barTop', 'Прогресс сверху', 'Top progress strip')) +
         duo(numberField('camHeight', 'Высота вебки, %', 'Camera height, %', 5, 100) + label(T('Поля вебки', 'Camera padding'), entries6('fx_camFit', [
             ['auto', 'Авто', 'Auto'],
             ['black', 'Чёрные', 'Black'],
@@ -469,11 +528,12 @@ function adOptions6() {
                 ['blur', 'Размыть', 'Blur']
             ], state.adTone))) + btn6('layout6', T('Переместить на кадре', 'Move on frame'))) +
         boolField('autoBlur', 'Автопроверка рекламы · 3 кадра на клип', 'Auto-scan banners · 3 frames per cut') +
+        boolField('moveMask11','Обновлять автомаску по ходу видео · до 16 проб','Refresh auto mask across video · up to 16 samples') +
         duo(btn6('addMask6', T('Запомнить область', 'Keep current blur')) + btn6('clearMasks6', T('Убрать все области', 'Clear all blur regions'))) + hint(T('Сохранено областей · ', 'Saved regions · ') + state.masks.length + ' / 8')
 }
 
 function galleryView6() {
-    const names = ['Орбита', 'Волны', 'Пульс', 'Лабиринт', 'Лепестки', 'Каскад', 'Спираль']
+    const names = ['Орбита', 'Волны', 'Пульс', 'Лабиринт', 'Лепестки', 'Каскад', 'Спираль', 'Метеор', 'Подъём']
     const cards = Object.entries(gallery6).map(([name, key], i) => {
         extraActions['motion' + i] = () => {
             updateFx();
@@ -646,8 +706,10 @@ function persist6() {
         options: {},
         keep: true,
         logs: historyLog.slice(0, 100),
+        sent11: sent11.slice(0,500),
         plans: tasks.map(t => ({
             title: t.title,
+            key11: t.key11,
             dest: t.dest,
             service: t.service,
             options: t.options,
@@ -667,6 +729,7 @@ async function loadDelivery6() {
         let doc = await api.resume('publishing')
         if (doc) {
             historyLog = doc.logs || []
+            sent11 = doc.sent11 || []
             pausedDelivery6 = doc.plans.map((t, i) => ({
                 ...t,
                 opts: doc.queue[i]
@@ -716,7 +779,7 @@ function manage6() {
             persist6();
             manage6()
         }
-        return section(hint(p.service + ' · ' + p.title + ' · ' + (p.from || '00:00') + ' – ' + (p.to || '00:00')) + duo(btn6('editSend' + i, paused ? T('Возобновить', 'Resume') : T('Править', 'Edit')) + btn6('removeSend' + i, T('Убрать', 'Remove'))) + (!paused ? btn6('upSend' + i, T('В начало', 'Move first')) : ''))
+        return section(hint((p.uncertain ? T('Проверьте доставку · ','Verify delivery · '):paused ? T('Пауза · ','Paused · '):T('Ожидает · ','Pending · ')) + p.service + ' · ' + p.title + ' · ' + (p.from || '00:00') + ' – ' + (p.to || '00:00')) + duo(btn6('editSend' + i, paused ? T('Возобновить', 'Resume') : T('Править', 'Edit')) + btn6('removeSend' + i, T('Убрать', 'Remove'))) + (!paused ? btn6('upSend' + i, T('В начало', 'Move first')) : ''))
     }).join('')
     show(T('Отправки', 'Transfers') + ' · ' + tasks.length, btn6('pub', T('К публикациям', 'Publishing')) + html + section(historyLog.slice(0, 30).map(h => '<p>' + esc(h) + '</p>').join('') + btn6('clearLog6', T('Очистить историю', 'Clear history'))), 'transfers', true)
 }
@@ -724,6 +787,7 @@ Object.assign(extraActions, {
     manage6,
     clearLog6: () => {
         historyLog = [];
+        sent11 = []; list()
         persist6();
         manage6()
     },

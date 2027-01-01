@@ -229,7 +229,11 @@ function optionsFor(m) {
         ...f,
         id: m.id,
         partLabel: f.partTitle && f.partSeparate ? '#' + Math.max(1, parts.indexOf(m) + 1) : '',
-        title: title.replace(/^ · /, ''),
+        title: clean(title.replace(/^ · /, ''), f.censor),
+        lowerText: clean(f.lowerText||'', f.censor),
+        loopText: clean(f.loopText||'', f.censor),
+        manualCuts: m.cuts11 || [],
+        encoder: adv().encoder11 || 'auto',
         transcript8: (f.cleanFillers || f.cleanGaps) ? lines : [],
         subs: f.subs ? lines.map(([s, e, t, timing]) => [s, e, clean(t, f.censor), timing || null]) : [],
         start: m.lo,
@@ -276,7 +280,7 @@ async function attach(kind) {
 }
 async function systemBox() {
     let info = await api.cache_report(-1)
-    show(T('Система', 'System'), section(hint(info.free + ' GB · ' + T('Свободно', 'Free') + ' / ' + info.unused + ' MB · ' + T('Неиспользуемые черновики', 'Unused drafts')) +
+    show(T('Система', 'System'), section(duo(btn6('encoder11',T('Кодировщик','Encoder'))+btn6('log11',T('Журнал ошибок','Error log')))+btn6('update11',T('Проверить и перезапустить','Update and restart'))+hint(info.free + ' GB · ' + T('Свободно', 'Free') + ' / ' + info.unused + ' MB · ' + T('Неиспользуемые черновики', 'Unused drafts')) +
         duo(check('notify', T('Уведомления Windows', 'Windows notifications'), adv().notify) + check('keepAwake', T('Запрет сна при экспорте', 'Keep awake on export'), adv().awake !== false) + check('updates', T('Обновлять при перезапуске', 'Update on restart'), adv().updates) + check('betaUpdates',T('Получать бета-версии','Include beta versions'),adv().beta ?? __BETA__) + check('startup', T('Запускать с Windows', 'Start with Windows'), adv().startup)) +
         label(T('Очистка кеша перед анализом', 'Clean unused draft copies before analysis'), select('autoPurge6', {
             0: T('Вручную', 'Manually'),
@@ -535,7 +539,7 @@ function pubBox() {
         unlisted: 'Unlisted',
         public: 'Public'
     }, 'private') + field('publishTime', T('Опубликовать публично в', 'Schedule public release at'), '', 'datetime-local')) + duo(field('descr', T('Описание', 'Description')) + field('tags', T('Теги через запятую', 'Comma-separated tags'))) : '<div id="creatorPrefs">' + hint(T('По умолчанию в черновики. Проверьте аккаунт для прямой публикации.', 'Inbox by default. Check account to enable direct posting.')) + '</div>'
-    show(T('Публикации', 'Publishing'), section(duo(select('network', {
+    show(T('Публикации', 'Publishing'), section(accountHelp11(service) + duo(select('network', {
         telegram: 'Telegram',
         youtube: 'YouTube',
         tiktok: 'TikTok'
@@ -558,6 +562,7 @@ function pubBox() {
 }
 
 function deliveryStatus() {
+    list()
     if (!$('postingState')) return
     $('postingState').textContent = [T('В очереди ', 'Pending ') + delivery.length + (sending ? ' · ↑' : '') + (autoSend ? ' · Auto → ' + autoSend.dest : ''), ...historyLog.slice(0, 8)].join('\n')
 }
@@ -634,19 +639,26 @@ function queueShare() {
     if (!confirm([msg, plan.from + ' – ' + plan.to, service, dest, options.creator, when ? 'PUBLIC · ' + when : privacy, title, options.direct ? T('Подтверждаю права на музыку и соблюдение правил публикации TikTok', 'I agree to TikTok’s Music Usage Confirmation and posting requirements') : ''].filter(Boolean).join('\n'))) return
     pubSessions[service] = token
     if (mode !== 'none') autoSend = plan
-    clips.forEach((m, i) => delivery.push({
+    clips.forEach((m,i)=>{
+        const key11 = identity11(m,plan)
+        if (!unique11(key11,true)) return
+        delivery.push({
+        key11,
         ...plan,
         opts: exportOpts(m),
         title: title.replaceAll('{n}', i + 1)
-    }))
+        })
+    })
     persist6();
     deliveryStatus()
 }
 
 function enqueueAuto(m, mode) {
     if (autoSend?.mode !== mode && !(autoSend?.mode === 'youtubeAuto' && mode !== 'fav')) return
+    const key11=identity11(m,autoSend)
+    if (!unique11(key11,false)) return
     delivery.push({
-        ...autoSend,
+        ...autoSend,key11,
         opts: exportOpts(m),
         title: autoSend.title.replaceAll('{n}', rows.indexOf(m) + 1)
     })
@@ -679,6 +691,7 @@ async function sendNext() {
         await persist6();
         deliveryStatus()
         const result = await api.share(task.opts, task.service, task.token, task.title, task.dest, task.when, task.options)
+        rememberSend11(task.key11)
         historyLog.unshift(new Date().toLocaleTimeString() + ' · ' + result)
         status(result)
     } catch (e) {
@@ -690,7 +703,7 @@ async function sendNext() {
         })
         const detail = (e?.message || '').split('Traceback')[0].trim()
         const safe = /^(Delivery unconfirmed\.|Отправка не подтверждена\.)/.test(detail)
-        historyLog.unshift(new Date().toLocaleTimeString() + ' · ' + task.service + ' · ' + (safe ? detail : T('Ошибка · проверьте доставку', 'Failed · verify delivery')))
+        historyLog.unshift(new Date().toLocaleTimeString() + ' · ' + task.service + ' · ' + (inFlight6 !== task ? T('Не отправлено · ошибка подключения','Not sent · connection error') : safe ? detail : T('Ошибка · проверьте доставку', 'Failed · verify delivery')))
         status(historyLog[0])
     } finally {
         inFlight6 = null;

@@ -178,6 +178,7 @@ function status(t) {
 }
 
 function error(e) {
+    if(api?.log_issue) api.log_issue(/ffmpeg/i.test(e?.message||'')?'media':scanning6?'analysis':sending?'delivery':'editor').catch(()=>{})
     let text = (e?.message || String(e)).split('Traceback')[0].slice(0, 440);
     status(text);
     if ($('modal').open && $('notice')) $('notice').textContent = text;
@@ -279,7 +280,8 @@ function kind(m) {
 }
 
 function cutLabel(m) {
-    return kind(m) ? kind(m) + m.reason.slice(m.reason.indexOf(' ')) : m.reason || m.name
+    const label=kind(m) ? kind(m) + m.reason.slice(m.reason.indexOf(' ')) : m.reason || m.name
+    return en ? label : label.replace('Игра · motion + audio','Игра · движение и звук').replace('Игра · motion','Игра · движение')
 }
 
 function list() {
@@ -292,7 +294,7 @@ function list() {
         let m = rows[k],
             title = cutLabel(m),
             type = m.reason.split(' ')[0]
-        return '<div class="card ' + (k === at ? 'selected' : '') + '"><button class="pick" data-pick="' + k + '"><span class="thumb" id="thumb' + k + '"><time>' + fmt(m.hi - m.lo) + '</time></span><span class="meta"><b title="' + esc(title) + '">' + esc(title) + '</b><span>' + ico(['game', 'laugh'].includes(type) ? type : m.original ? 'film' : 'audio') + esc(m.original ? T('Оригинал', 'Original') : m.name) + '</span><time>' + fmt(m.lo) + ' – ' + fmt(m.hi) + '</time></span></button><button class="icon fav ' + (m.fav ? 'gold' : '') + '" title="' + T('Избранное', 'Favorite') + '" aria-pressed="' + m.fav + '" data-fav="' + k + '">' + ico('star') + '</button></div>'
+        return '<div class="card ' + (k === at ? 'selected' : '') + '"><button class="pick" data-pick="' + k + '"><span class="thumb" id="thumb' + k + '"><time>' + fmt(m.hi - m.lo) + '</time></span><span class="meta"><b title="' + esc(title) + '">' + esc(title) + '</b><span>' + ico(['game', 'laugh'].includes(type) ? type : m.original ? 'film' : 'audio') + esc(m.original ? T('Оригинал', 'Original') : m.name) + '</span><time>' + fmt(m.lo) + ' – ' + fmt(m.hi) + '</time>' + deliveryBadge11(m) + '</span></button><button class="icon fav ' + (m.fav ? 'gold' : '') + '" title="' + T('Избранное', 'Favorite') + '" aria-pressed="' + m.fav + '" data-fav="' + k + '">' + ico('star') + '</button></div>'
     }).join('') || '<div class="empty muted">' + (rows.length ? button('all', T('Показать все', 'Show all')) : T('Добавьте видео', 'Add a video')) + '</div>'
     sheetQueue = []
     for (let k of ids) {
@@ -833,7 +835,8 @@ function transcript() {
 
 function cueEdit(k) {
     let line = allCues()[k] || [Math.min(current().hi - .1, video.currentTime), Math.min(current().hi, video.currentTime + 3), '']
-    show(T('Реплика', 'Caption'), section(field('phrase', T('Текст', 'Text'), line[2]) + duo(num('from', T('Начало, с', 'Start, s'), line[0], 0, current().duration, .01) + num('to', T('Конец, с', 'End, s'), line[1], 0, current().duration, .01)) + button('lineSave', T('Сохранить', 'Save'), 'prime') + (k >= 0 ? button('lineDel', T('Удалить', 'Delete')) : '')))
+    show(T('Реплика', 'Caption'), section((k>=0?btn6('wordLine11',T('Править слова','Edit words')):'') + field('phrase', T('Текст', 'Text'), line[2]) + duo(num('from', T('Начало, с', 'Start, s'), line[0], 0, current().duration, .01) + num('to', T('Конец, с', 'End, s'), line[1], 0, current().duration, .01)) + button('lineSave', T('Сохранить', 'Save'), 'prime') + (k >= 0 ? button('lineDel', T('Удалить', 'Delete')) : '')))
+    extraActions.wordLine11=()=>words11(k)
     $('phrase').dataset.k = k
 }
 
@@ -961,8 +964,9 @@ $('srt').onchange = async e => {
     }
 }
 async function srtOut() {
-    let m = current(),
-        text = allCues().filter(line => inCut(line)).map(([s, e, t], j) => (j + 1) + '\r\n' + srtTime(Math.max(0, s - m.lo)) + ' --> ' + srtTime(Math.min(m.hi, e) - m.lo) + '\r\n' + clean(t) + '\r\n').join('\r\n')
+    let m = current(), opts=optionsFor(m)
+    const result = await api.cut_timeline({...opts,subs:allCues().filter(l=>inCut(l,m))})
+    const text=result.subs.map(([s,e,t],j)=>(j+1)+'\r\n'+srtTime(s)+' --> '+srtTime(e)+'\r\n'+clean(t)+'\r\n').join('\r\n')
     if (!text) throw Error(T('Нет реплик в клипе', 'No captions in clip'))
     let p = await api.save_srt(text);
     if (p) {
@@ -974,12 +978,14 @@ async function srtOut() {
 
 function openBox() {
     show(T('Добавить в проект', 'Add to project'), section(
+        duo(btn6('videoStart11',T('Видео','Video'))+btn6('filmStart11',T('Кино','Film'))+btn6('broadcast',T('Эфир','Live'))) +
         button('file', T('Открыть файл', 'Open file'), 'prime') + duo(button('link', T('По ссылке', 'From link'), 'on') + button('episodes', T('Папка с сериями', 'Episode folder'), 'on')) +
-        duo(button('broadcast', T('Прямой эфир', 'Live stream')) + button('load', T('Загрузить проект', 'Load project')))))
+        duo(btn6('shelf6', T('Черновики','Drafts')) + button('load', T('Загрузить проект', 'Load project')))))
 }
 
 function project() {
     show(T('Проект', 'Project'), section(duo(button('saveProject', T('Сохранить проект', 'Save project'), 'on') + button('load', T('Открыть проект', 'Open project'), 'on')) +
+        (current()?.sourceUrl11 ? btn6('source11',T('Перейти к моменту','Open source moment')):'') +
         (current() ? button('audio', T('Выбрать озвучку / конвертировать', 'Audio track / convert')) + button('remove', T('Убрать из проекта', 'Remove from project')) + button('resetProject', T('Начать заново', 'New project')) : '') +
         button('resetLayout', T('Сбросить панели', 'Reset panels')) + button('settings', T('Первичная настройка', 'Setup'))))
 }
@@ -1035,10 +1041,10 @@ const events = () => ({
     hit: T('Удары', 'Hits')
 })
 
-function findBox() {
+function findBox(profile='') {
     if (!current()) return openBox()
     let m = current(),
-        f = prefs.search || {}
+        f = profile ? adv()[profile] || {mode:profile==='film11'?'category':'peaks'} : prefs.search || {}
     show(T('Поиск и нарезка', 'Find and split'), section(
         duo(label(T('Режим', 'Mode'), select('mode', types(), f.mode || 'peaks')) + label(T('Область', 'Scope'), select('scope', {
             cut: T('Выбранный клип', 'Selection'),
@@ -1047,7 +1053,7 @@ function findBox() {
             picked: T('Выбранные серии', 'Selected episodes')
         }, 'cut'))) +
         duo(num('seconds', T('Длина, с', 'Length, s'), f.seconds || 30, 4, 180) + num('limit', T('Клипов на файл', 'Clips per file'), f.limit || 6, 1, 250)) +
-        searchExtras(f) + search6(f) + '<div id="peakOpts">' + duo(num('before', T('До события, %', 'Before event, %'), typeof f.before === "number" ? Math.round(f.before * 100) : 58, 0, 95) + num('gap', T('Интервал, с', 'Spacing, s'), f.gap || 0, 0, 3600)) +
+        searchExtras(f) + search6(f) + '<div id="peakOpts">' + check('gameMotion11',T('Игры · искать всплески движения и звука','Games · detect motion and audio bursts'),!!f.gameVision) + duo(num('before', T('До события, %', 'Before event, %'), typeof f.before === "number" ? Math.round(f.before * 100) : 58, 0, 95) + num('gap', T('Интервал, с', 'Spacing, s'), f.gap || 0, 0, 3600)) +
 
         '<details><summary>' + T('Звук, чат и точность', 'Sounds, chat and accuracy') + '</summary>' +
         duo(num('rise', T('Всплески', 'Peaks'), f.rise ?? 2, 0, 10) + num('volumeW', T('Громкость', 'Volume'), f.volume ?? 1, 0, 10) + num('talk', T('Реплики', 'Speech'), f.speech ?? 2, 0, 10) + num('threshold', T('Порог AST, %', 'AST threshold, %'), (f.threshold ?? .12) * 100, 1, 99)) +
@@ -1087,6 +1093,7 @@ async function detect() {
     for (let k in events()) f[k] = $(k) ? number(k) : 0
     fetchOptions(f);
     setSearch6(f);
+    adv()[['movie','category'].includes(f.mode)?'film11':'video11'] = f
     prefs.search = f;
     save()
     let extra = {
@@ -1127,7 +1134,18 @@ async function sendClip() {
         when = service === 'youtube' && val('when') ? new Date(val('when')).toISOString() : ''
     if (!token) throw Error('Token required')
     if (!confirm(T('Отправить выбранный клип в ', 'Send this clip to ') + service + ' ' + (service === 'telegram' ? recipient : when ? T('Публично ', 'Public at ') + val('when') : T('без публикации', 'without publishing')) + '?')) return
-    await run(T('Отправляю', 'Uploading'), async () => status(await api.share(exportOpts(current()), service, token, title, recipient, when)))
+    const key=identity11(current(),{service,dest:recipient})
+    if (!unique11(key,true)) return
+    await run(T('Отправляю', 'Uploading'), async () => {
+        const opts=exportOpts(current())
+        try {
+            status(await api.share(opts, service, token, title, recipient, when))
+            rememberSend11(key)
+        } catch(e) {
+            pausedDelivery6.push({key11:key,service,dest:recipient,when,opts,title,options:{},interval:30,uncertain:true})
+            throw e
+        } finally { persist6(); list() }
+    })
 }
 
 function broadcastBox() {
@@ -1136,8 +1154,8 @@ function broadcastBox() {
         field('url', T('Ссылка на эфир', 'Stream URL'), '', 'url') +
         button('probe9',T('Проверить без записи','Check without recording'),'on') +
         '<p id="probeResult9" role="status"></p>' +
-        duo(num('interval', T('Размер части, с', 'Segment, s'), 60, 15, 300) + num('minutes', T('Лимит, мин', 'Limit, min'), 60, 1, 720)) +
-        monitorPanel() + '<details><summary>Twitch IRC · ' + T('чат', 'chat') + '</summary>' + field('login', 'Twitch login') + field('channel', T('Канал · авто из Twitch URL', 'Channel · auto from Twitch URL')) + field('ircKey', 'OAuth · chat:read', '', 'password', 'autocomplete="off"') + '</details>' + check('autoStream', T('Искать моменты после каждой части', 'Scan each completed segment'), false) + button('record', T('Начать запись', 'Start recording'), 'prime')) + button('folder', T('Открыть папку', 'Open folder')), 'live')
+        duo(num('interval', T('Размер части, с', 'Segment, s'), adv().stream11?.interval||60, 15, 300) + num('minutes', T('Лимит, мин', 'Limit, min'), adv().stream11?.minutes||60, 1, 720)) +
+        archiveButton11() + monitorPanel() + '<details><summary>Twitch IRC · ' + T('чат', 'chat') + '</summary>' + field('login', 'Twitch login') + field('channel', T('Канал · авто из Twitch URL', 'Channel · auto from Twitch URL')) + field('ircKey', 'OAuth · chat:read', '', 'password', 'autocomplete="off"') + '</details>' + check('autoStream', T('Искать моменты после каждой части', 'Scan each completed segment'), false) + button('record', T('Начать запись', 'Start recording'), 'prime')) + button('folder', T('Открыть папку', 'Open folder')), 'live')
 }
 async function pollStream(id) {
     try {
@@ -1158,6 +1176,11 @@ async function pollStream(id) {
             historyLog.length = Math.min(historyLog.length,100)
         }
         if (result.status === 'done') {
+            const finishedURL=streams.get(id)?.url
+            if (finishedURL && /^https:\/\/(?:www\.)?(?:kick\.com|twitch\.tv)\/[\w-]+\/?$/i.test(finishedURL)) {
+                lastArchive11=finishedURL
+                if (!busy) status(message+T(' · Эфиры → Добрать запись',' · Live → Recover replay'))
+            }
             streams.delete(id);
             stream = !!streams.size;
             $('broadcast').classList.toggle('live', stream);
@@ -1177,6 +1200,9 @@ function exportOpts(m) {
 function exportBox() {
     if (!current()) return openBox()
     show(T('Экспорт MP4', 'Export MP4'), section('<h3>' + esc(cutLabel(current())) + '</h3>' +
+        warnings11(optionsFor(current())) +
+        duo(btn6('trims11',T('Вырезки и вставки','Cuts and inserts'))+btn6('encoder11',T('Кодирование','Encoder')))+
+        duo(btn6('words11',T('Править слова','Edit words'))+btn6('selection6',T('Пакетные действия','Batch actions'))) +
         label(T('Качество', 'Quality'), select('quality', {
             '720': '720p · ' + (state.fps60 ? 60 : 30) + ' fps',
             '1080': '1080p · ' + (state.fps60 ? 60 : 30) + ' fps'
@@ -1446,6 +1472,7 @@ async function loadProject() {
 }
 
 function resetProject() {
+    removed11=[]
     plan6 = null;
     marked6.clear();
     chosen6.clear();
@@ -1525,7 +1552,11 @@ async function action(a) {
             await run(T('Загрузка', 'Downloading'), async () => {
                 result = await api.link(url, limits)
             });
-            if (result) await ingest([result]);
+            if (result) {
+                const n=rows.length
+                await ingest([result])
+                if(rows.length>n) {rows[n].sourceUrl11=publicSource11(url); rows[n].sourceOffset11=limits?.[0]||0}
+            }
             break
         }
         case 'about':
@@ -2059,7 +2090,7 @@ async function init() {
     }
     $('untrim').title = T('Ручная обрезка', 'Manual trim')
     $('volume').title = T('Включить / выключить звук', 'Toggle sound')
-    document.querySelector('#transcript .filters').innerHTML = button('addLine', T('Добавить', 'Add')) + button('speech', T('Распознать', 'Transcribe')) + button('srtOut', 'SRT ↓')
+    document.querySelector('#transcript .filters').innerHTML = button('addLine', T('Добавить', 'Add')) + button('speech', T('Распознать', 'Transcribe')) + button('words11',T('Слова','Words')) + button('srtOut', 'SRT ↓')
     prefs.locale = en ? 'en' : 'ru';
     prefs.profiles ??= [];
     prefs.presets ??= [];

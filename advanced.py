@@ -96,6 +96,11 @@ def snapshot(data):
         )
         for k, v in files.items()
     }
+    if dst.exists() and slot=="analysis":
+        old = storage.draft(dst)
+        if (old.get("analysis") or {}).get("taskId11") != (data.get("analysis") or {}).get("taskId11"):
+            old["name"] = "⏸ " + str((old.get("items") or [{}])[0].get("name","Analysis"))
+            library6.write(library6.destination("draft-"+os.urandom(8).hex()),old)
     if dst.exists() and slot=="recovery":
         try:
             old=storage.draft(dst)
@@ -153,6 +158,14 @@ class Features(library6.Library):
         return finishing.follow(app.sources[id], a, b, ratio, cam)
 
     def test_render(self, o):
+        if o.get("manualCuts"):
+            _, kept = finishing.speech_edits(o)
+            if kept:
+                o["start"] += kept[0][0]
+                if kept[0][0] and o.get("promo"):
+                    import compositor
+                    times = compositor.moments(dict(o,start=o["start"]-kept[0][0]))
+                    o["adTimes"] = ",".join(str(max(0,t-kept[0][0])) for t in times) or "-1"
         o["end"] = min(o["end"], o["start"] + 8)
         path = app.cache / (os.urandom(8).hex() + ".mp4")
         app.render(o, path)

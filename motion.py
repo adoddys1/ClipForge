@@ -4,7 +4,7 @@ from pathlib import Path
 import math, colorsys, subprocess
 from PIL import Image, ImageDraw
 
-NAMES = ["orbit", "weave", "pulse", "maze", "petals", "cascade", "spiral"]
+NAMES = ["orbit", "weave", "pulse", "maze", "petals", "cascade", "spiral", "drop", "vault"]
 
 
 def draw(index, i):
@@ -26,6 +26,35 @@ def draw(index, i):
     def dot(x, y, r, c):
         d.ellipse((x - r, y - r, x + r, y + r), fill=c)
 
+    if index in (7,8):
+        # Seven half-second bounces lead to a final burst at the goal.
+        pos = [(110,76),(462,135),(194,201),(525,272),(238,333),(453,402),(137,483),(320,551)]
+        if index == 8:
+            pos = [(75,498),(145,390),(215,481),(285,331),(355,410),(425,251),(495,307),(565,150)]
+        for j in range(22,0,-1):
+            dot(320,320,j*22,(12,17+22-j,32+22-j))
+        stage = min(7,i//30)
+        for j,(x,y) in enumerate(pos):
+            c = "#80ffe1" if j<=stage else "#495a80"
+            d.rounded_rectangle((x-32,y+13,x+32,y+22),4,c)
+            if j>stage:
+                d.ellipse((x-9,y-9,x+9,y+9),outline=c,width=3)
+            age = i-j*30
+            if 0<=age<30:
+                for k in range(28 if j==7 else 9):
+                    theta = k*2.4
+                    r = (7 if j==7 else 2.2)*age
+                    dot(x+r*math.cos(theta),y+r*math.sin(theta)+age**2*.035,5-age*.15,color(k))
+        for n in range(13,-1,-1):
+            p = min(7,max(0,(i-n)/30))
+            j = int(p)
+            t = p-j
+            x,y = pos[j]
+            xx,yy = pos[min(7,j+1)]
+            y += (yy-y)*t - (58 if index==7 else 87)*4*t*(1-t)
+            x += (xx-x)*t
+            dot(x,y,14-n*.85,"#fffacf" if not n else color(n,1-n*.055))
+        return im
     for j in range(25):
         r = 44 + 10 * j
         phase = a + j * 0.18
@@ -83,9 +112,10 @@ def draw(index, i):
     return im
 
 
-def build():
+def build(start=0):
     Path("motion").mkdir(exist_ok=True)
     for index, name in enumerate(NAMES):
+        if index<start: continue
         with subprocess.Popen(
             [
                 "./ffmpeg.exe",

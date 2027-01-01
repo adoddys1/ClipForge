@@ -2,10 +2,10 @@
 
 import math, random, tempfile
 from pathlib import Path
-import production
+import production, encoding11, finishing
 from finishing import limit
 
-LOOPS = ["orbit", "weave", "pulse", "maze", "petals", "cascade", "spiral"]
+LOOPS = ["orbit", "weave", "pulse", "maze", "petals", "cascade", "spiral", "drop", "vault"]
 
 
 def configure(opts, app):
@@ -74,6 +74,16 @@ def auto_masks(o, app):
     meta = production.inspect(path)
     w, h = meta["width"], meta["height"]
     boxes = []
+    if o.get("moveMask11"):
+        graph = "null"
+        duration = o["end"]-o["start"]
+        count = min(16, max(2,math.ceil(duration/1.5)))
+        dt = duration/count
+        for i in range(count):
+            box = banner.detect(path,o["start"]+(i+.5)*dt,advanced.powershell)
+            if box:
+                graph = mask(graph,box,w,h,"track"+str(i))+f":enable='gte(t,{i*dt})*lt(t,{(i+1)*dt})'"
+        return graph+","
     for i in range(3):
         t = o["start"] + (o["end"] - o["start"]) * (i + 0.25) / 3
         box = banner.detect(path, t, advanced.powershell)
@@ -97,11 +107,35 @@ def overlay_settings(o, w):
     )
 
 
+def timeline(o):
+    start, end = o["start"], o["end"]
+    cleaned, ranges = finishing.speech_edits(o) if any(o.get(k) for k in (
+        "manualCuts","cleanGaps","cleanFillers")) else (o,[])
+    ranges = ranges or [(0,end-start)]
+    def at(t):
+        return round(sum(max(0,min(t,b)-a) for a,b in ranges), 6)
+    duration = at(end-start)
+    markers = []
+    if o.get("promo"):
+        for t in moments(o):
+            s = at(t)
+            if s < duration-.03 and (not markers or s-markers[-1]>=.099):
+                markers.append(s)
+    hold = limit(o.get("adLength",3),.15,120) if o.get("adFreeze") else 0
+    subs = []
+    for s,e,text,*_ in cleaned.get("subs",[]):
+        a,b = at(s-start),at(e-start)
+        if b>a:
+            subs.append([a+hold*sum(t<=a for t in markers),b+hold*sum(t<b for t in markers),text])
+    return dict(times=markers,base=duration,duration=duration+len(markers)*hold,subs=subs)
+
+
 def with_breaks(o, dest, app):
-    times = moments(o)
+    plan = timeline(o)
+    times = plan["times"]
     freeze = bool(o.get("adFreeze"))
     length = limit(o.get("adLength", 3), 0.15, 120)
-    duration = o["end"] - o["start"]
+    duration = plan["base"]
     fps = 60 if o.get("fps60") else 30
     promo = app.sources[o["promo"]]
     with tempfile.TemporaryDirectory(dir=app.cache) as wd:
@@ -186,7 +220,7 @@ def with_breaks(o, dest, app):
             "".join(mixes)
             + f"amix=inputs={len(mixes)}:duration=first:normalize=0,alimiter=limit=0.95[outa]"
         )
-        app.ff(
+        encoding11.encode(app, o,
             args
             + [
                 "-filter_complex",

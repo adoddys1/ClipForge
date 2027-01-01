@@ -101,7 +101,7 @@ def uploads(url):
     with yt_dlp.YoutubeDL(
         dict(
             extract_flat=True,
-            playlistend=12,
+            playlistend=40,
             quiet=True,
             no_warnings=True,
             cachedir=False,

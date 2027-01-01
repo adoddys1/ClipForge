@@ -248,8 +248,15 @@ def rank(source, start, end, o, lines):
     if not q:
         raise ValueError("Enter a search phrase")
     hits = []
+    cache = o.get("_features11", {})
     with guard:
-        if o["mode"] == "e5":
+        if o["mode"] in cache:
+            is_text = o["mode"] == "e5"
+            query = sentence("query: " + q) if is_text else vector(prompt(q))
+            hits = [(float(v @ query), at, title if is_text else "CLIP · " + q[:50], v)
+                    for _, at, title, v in cache[o["mode"]]]
+            progress(o, 1, 1)
+        elif o["mode"] == "e5":
             chunks = []
             for row in sorted(lines):
                 if not start <= row[0] < end:
@@ -277,6 +284,7 @@ def rank(source, start, end, o, lines):
                 v = model("clip").clip(rgb)
                 hits.append((float(v @ query), t, "CLIP · " + q[:50], v))
                 progress(o, i + 1, math.ceil((end - start) / step))
+        cache.setdefault(o["mode"], hits)
     selected = []
     avoid = o.get("exclude", [])
     for score, at, title, v in sorted(hits, key=lambda h: -h[0]):

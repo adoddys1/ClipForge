@@ -3,7 +3,7 @@ import re, json, hashlib, shutil, urllib.request, os, subprocess, sys
 from pathlib import Path
 import settings
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 BETA = False
 REPO = "adoddys1/ClipForge"
 BASE = f"https://github.com/{REPO}/releases/download/"

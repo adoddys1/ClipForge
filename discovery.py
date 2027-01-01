@@ -22,8 +22,9 @@ def fingerprint(path, start, length):
     return np.frombuffer(raw, "u1").reshape(-1, 160).astype("f")
 
 
-def openings(paths):
-    signatures = [fingerprint(p, 0, 240) for p in paths]
+def openings(paths,offsets=None):
+    offsets = offsets or [0]*len(paths)
+    signatures = [fingerprint(p, t, 240) for p,t in zip(paths,offsets)]
     output = []
     for i, a in enumerate(signatures):
         match = np.zeros(len(a), bool)
@@ -45,7 +46,7 @@ def openings(paths):
                         match[s:e] = True
         output.append(
             [
-                [m.start(), m.end()]
+                [offsets[i]+m.start(), offsets[i]+m.end()]
                 for m in re.finditer("1+", "".join(np.where(match, "1", "0")))
             ]
         )

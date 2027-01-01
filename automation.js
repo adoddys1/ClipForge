@@ -18,18 +18,24 @@ function monitorPanel() {
         channels().map((c, k) => '<div class="row"><small class="grow">' + esc(c.url) + ' · ' + esc(monitors.get(c.url)?.state || '—') + '</small>' + button('watch' + k, c.enabled ? T('Отключить', 'Disable') : T('Включить', 'Enable'), 'on') + button('forget' + k, '×') + '</div>').join('') +
         channelOptions6() + duo(num('poll', T('Проверять раз в, мин', 'Poll every, min'), f.poll || 5, 1, 180) + num('hour', T('Клипов в час', 'Clips per hour'), f.hour || 10, 1, 120)) +
         duo(num('liveWeight', T('Вес чата', 'Chat weight'), 4, 0, 10) + num('liveDelay', T('Сдвиг чата, с', 'Chat offset, s'), -3, -60, 60)) +
+        check('replay11', T('YouTube · загрузить доступные метки чата','YouTube · import available chat replay times'),false) +
         check('after', T('Анализировать после эфира', 'Analyze when recording ends'), false) +
         check('liveSpeech', T('Учитывать речь Whisper', 'Include Whisper speech'), false) +
         button('schedule', T('Сохранить канал и следить', 'Save and monitor'), 'on') + '</details>'
 }
 
 function streamPlan() {
+    adv().stream11={interval:number('interval'),minutes:number('minutes')};save()
     return {
         url: val('url'),
         kind: val('watchKind'),
         style: prefs.presets[+val('watchStyle')]?.style || null,
         total: number('top6'),
         whole: $('whole6').checked,
+        replay11: $('replay11').checked,
+        height11: +val('resolution11'),
+        gameVision: $('watchGame11').checked,
+        archiveSounds: $('archiveSounds11').checked,
         interval: number('interval'),
         minutes: number('minutes'),
         poll: number('poll'),
@@ -94,7 +100,7 @@ async function watchChannel(c) {
     }
     monitors.set(c.url, entry)
     try {
-        if (c.kind === 'feed') return await watchUploads(c, entry)
+        if (['feed','archive'].includes(c.kind)) return await watchUploads(c, entry)
         const probe = await api.stream_probe(c.url)
         if (!c.enabled || !channels().includes(c)) return
         entry.state = liveLabel(probe)
@@ -102,7 +108,7 @@ async function watchChannel(c) {
     } catch {
         entry.state = T('Нет доступа', 'Unavailable')
     } finally {
-        entry.next = Date.now() + c.poll * 60000;
+        entry.next = Date.now() + (entry.backlog ? 10000 : c.poll * 60000);
         entry.busy = false
     }
 }
@@ -115,9 +121,12 @@ async function schedule() {
     c.url = ensureChannel(c.url);
     c.enabled = true;
     c.scan = true
-    if (c.kind === 'feed') {
-        if (!confirm(T('Скачивать и анализировать новые публичные записи канала YouTube при открытом приложении?', 'Download and analyze new public uploads while the app is open?') + '\n' + c.url)) return
-        c.seen = (await api.channel_feed(c.url)).map(x => x[0])
+    if (['feed','archive'].includes(c.kind)) {
+        if (!confirm(T('Скачивать и анализировать новые публичные записи канала при открытом приложении?', 'Download and analyze new public uploads while the app is open?') + '\n' + c.url)) return
+        const items = await channelItems11(c)
+        c.seen = items.map(x => x[0])
+        if (c.kind === 'archive' && items.length && confirm(T('Также обработать последнюю запись целиком, включая начало?', 'Include the latest full archive, including its beginning?') + '\n' + items[0][1])) c.seen.shift()
+        c.pending11 = null
     } else if (!confirm(T('Автоматически записывать этот канал, пока ClipForge открыт, включая следующие запуски?', 'Automatically record this channel while ClipForge is open, including future launches?') + '\n' + c.url)) return
     let old = channels().find(x => x.url === c.url)
     if (old) {
@@ -149,6 +158,7 @@ async function launchStream(c, irc, auto) {
     let opts = c.scan ? {
         mode: 'peaks',
         smart: true,
+        gameVision: !!c.gameVision,
         whole: !!c.whole,
         total: c.total || 10,
         adaptive: true,
@@ -188,6 +198,7 @@ async function launchStream(c, irc, auto) {
     pollStream(id)
 }
 async function record() {
+    if(val('watchKind')!=='live') return schedule()
     return launchStream(streamPlan(), connectChat(), false)
 }
 
